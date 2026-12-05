@@ -1,0 +1,90 @@
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.collections.list { List }
+import silk.concurrency.thread_native { NativeThread, SpawnError, JoinHandle }
+import silk.concurrency.sync { Arc, Mutex }
+
+fn isPrime(n: i64) -> bool {
+  if n < 2 { return false }
+  let mut d: i64 = 2
+  while d * d <= n {
+    if n % d == 0 { return false }
+    d = d + 1
+  }
+  return true
+}
+
+// Counts primes in [from, to) and also bumps a shared counter under a mutex.
+fn work(id: i64, from: i64, to: i64, shared: Arc<Mutex<i64>>) -> i64 {
+  let mut count: i64 = 0
+  let mut n = from
+  while n < to {
+    if isPrime(n) {
+      count = count + 1
+      // Lock, update, unlock (the guard unlocks when it is dropped).
+      let mut guard = shared.get().lock()
+      let value = guard.getMut()
+      value.* = value.* + 1
+    }
+    n = n + 1
+  }
+  StderrWriter.print("  thread {} scanned [{}, {}): {} primes\n", &.(id, from, to, count))
+  return count
+}
+
+effect fn program() -> i32
+  ! OutOfMemoryError | SpawnError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let cpus = NativeThread.processorCount()
+  StderrWriter.print("processors: {}\n", &.(cpus))
+
+  let mutex = run Mutex<i64>.make(0) |> Effect.provideMut<Allocator>(&mut allocator)
+  let shared = run Arc<Mutex<i64>>.make(move mutex) |> Effect.provideMut<Allocator>(&mut allocator)
+
+  // Spawn 8 threads, each on its own slice of 1..2,000,000.
+  let threads: i64 = 8
+  let chunk: i64 = 2000000 / threads
+  let mut handles = List<JoinHandle<i64>>.make()
+  let mut t: i64 = 0
+  while t < threads {
+    let id = t
+    let from = t * chunk
+    let to = from + chunk
+    let mine = shared.clone()
+    let handle = run NativeThread.spawn(
+      || -> i64 {
+        return work(id, from, to, move mine)
+      }
+    )
+      |> Effect.provideMut<Allocator>(&mut allocator)
+    run List<JoinHandle<i64>>.append(&mut handles, move handle)
+      |> Effect.provideMut<Allocator>(&mut allocator)
+    t = t + 1
+  }
+
+  // Join in reverse order: pop takes the newest handle.
+  let mut total: i64 = 0
+  while true {
+    match List<JoinHandle<i64>>.pop(&mut handles) {
+      Option.Some {value} => { total = total + value.join() }
+      Option.None => { break }
+    }
+  }
+  let guard = shared.get().lock()
+  StderrWriter.print("sum of joined results: {}\n", &.(total))
+  StderrWriter.print("mutex counter:         {}\n", &.(guard.get().*))
+  StderrWriter.print("(expected 148933 primes below 2,000,000)\n", &.())
+  return 0
+}
+
+effect fn failed<E>(error: E) -> i32 {
+  drop error
+  StderrWriter.print("failed\n", &.())
+  return 1
+}
+
+pub fn main() -> i32 {
+  return run Effect.catchAll(program(), failed)
+}

@@ -1,0 +1,116 @@
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.collections.list { List }
+
+// Tokens of a reverse-Polish expression.
+union Token {
+  Num { value: i64 },
+  Plus,
+  Minus,
+  Times,
+}
+
+// Typed failures the evaluator can raise.
+struct Underflow { at: usize }
+struct LeftOver { count: usize }
+
+// A generic stack on top of List<T>.
+struct Stack<T> {
+  items: List<T>,
+}
+
+impl<T> Stack<T> {
+  fn make() -> Stack<T> {
+    return Stack<T> { items: List<T>.make() }
+  }
+
+  effect fn push(self: &mut Self, value: T) -> ()
+    ! OutOfMemoryError ? &mut Allocator {
+    run List<T>.append(&mut self.items, move value)
+  }
+
+  fn pop(self: &mut Self) -> Option<T> {
+    return List<T>.pop(&mut self.items)
+  }
+
+  fn size(self: &Self) -> usize {
+    return List<T>.length(&self.items)
+  }
+}
+
+effect fn popOr(stack: &mut Stack<i64>, at: usize) -> i64
+  ! Underflow {
+  match Stack<i64>.pop(&mut stack) {
+    Option.Some {value} => { return value }
+    Option.None => { fail Underflow { at: at } }
+  }
+}
+
+effect fn eval(tokens: &[Token]) -> i64
+  ! Underflow | LeftOver | OutOfMemoryError ? &mut Allocator {
+  let mut stack = Stack<i64>.make()
+  let mut i: usize = 0
+  while i < tokens.length {
+    match &tokens[i] {
+      Token.Num {value} => { run Stack<i64>.push(&mut stack, value) }
+      Token.Plus => {
+        let b = run popOr(&mut stack, i)
+        let a = run popOr(&mut stack, i)
+        run Stack<i64>.push(&mut stack, a + b)
+      }
+      Token.Minus => {
+        let b = run popOr(&mut stack, i)
+        let a = run popOr(&mut stack, i)
+        run Stack<i64>.push(&mut stack, a - b)
+      }
+      Token.Times => {
+        let b = run popOr(&mut stack, i)
+        let a = run popOr(&mut stack, i)
+        run Stack<i64>.push(&mut stack, a * b)
+      }
+    }
+    i = i + 1
+  }
+  let result = run popOr(&mut stack, i)
+  if Stack<i64>.size(&stack) != 0 {
+    fail LeftOver { count: Stack<i64>.size(&stack) }
+  }
+  return result
+}
+
+effect fn onUnderflow(e: Underflow) -> i64 {
+  StderrWriter.print("  error: stack underflow at token {}\n", &.(e.at))
+  return -1
+}
+
+effect fn onLeftOver(e: LeftOver) -> i64 {
+  StderrWriter.print("  error: {} values left on the stack\n", &.(e.count))
+  return -1
+}
+
+effect fn evalAndReport(tokens: &[Token]) -> i64
+  ! OutOfMemoryError ? &mut Allocator {
+  // Handle each failure type separately; OutOfMemoryError still propagates.
+  return run Effect.catch<Underflow>(eval(tokens), onUnderflow)
+    |> Effect.catch<LeftOver>(onLeftOver)
+}
+
+pub effect fn main() -> i32
+  ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  // (3 + 4) * (10 - 2) = 56
+  let good: [Token; 7] = [Token.Num { value: 3 }, Token.Num { value: 4 }, Token.Plus,
+    Token.Num { value: 10 }, Token.Num { value: 2 }, Token.Minus, Token.Times]
+  let short: [Token; 2] = [Token.Num { value: 1 }, Token.Plus]
+  let extra: [Token; 2] = [Token.Num { value: 1 }, Token.Num { value: 2 }]
+  StderrWriter.print("3 4 + 10 2 - *\n", &.())
+  let a = run evalAndReport(&good) |> Effect.provideMut<Allocator>(&mut allocator)
+  StderrWriter.print("  = {}\n1 +\n", &.(a))
+  let b = run evalAndReport(&short) |> Effect.provideMut<Allocator>(&mut allocator)
+  StderrWriter.print("  = {}\n1 2\n", &.(b))
+  let c = run evalAndReport(&extra) |> Effect.provideMut<Allocator>(&mut allocator)
+  StderrWriter.print("  = {}\n", &.(c))
+  return 0
+}

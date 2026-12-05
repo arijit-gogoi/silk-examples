@@ -1,0 +1,101 @@
+// Times scalar and SIMD kernels with the monotonic clock, and compares them with
+// silk.bench.statistics (median, bootstrap 95% interval, ratio verdict).
+import silk.bench.statistics { Statistics, Verdict }
+import silk.core.effect { Effect }
+import silk.collections.list { List }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.system.monotonic_clock { MonotonicClock }
+import silk.system.monotonic_clock_native { OsMonotonicClock }
+import silk.simd.simd
+import silk.io.writer_native { StderrWriter }
+import silk.num.i64
+import silk.num.f32
+import silk.num.u64
+import silk.num.u32
+import silk.core.option { Option }
+import kernels { N, countScalar, countSimd, dotScalar, dotSimd, fillFloats, fillText }
+
+const SAMPLES: usize = 21
+
+// One sample: microseconds for `repeat` calls of kernel `which`. The result is printed so it is kept.
+effect fn sample(which: u32, x: &[f32], y: &[f32], text: &[u8], repeat: u32) -> f64 ? &mut MonotonicClock {
+  let start = run MonotonicClock.now()
+  let mut sink: f64 = 0.0
+  let mut r: u32 = 0
+  while r < repeat {
+    if which == 0 { sink = sink + f32.toF64(dotScalar(x, y)) }
+    else if which == 1 { sink = sink + f32.toF64(dotSimd(x, y)) }
+    else if which == 2 { sink = sink + u64ToF64(countScalar(text, 101)) }
+    else { sink = sink + u64ToF64(countSimd(text, 101)) }
+    r = r + 1
+  }
+  let took = run MonotonicClock.now()
+  if sink < 0.0 { StderrWriter.print("{}", &.(sink)) }
+  return i64ToF64(took.since(start).toNanoseconds() |> Option<i64>.unwrapOr(0)) / 1000.0 / u32ToF64(repeat)
+}
+
+fn u64ToF64(v: u64) -> f64 { return u64.toF64(v) }
+fn i64ToF64(v: i64) -> f64 { return i64.toF64(v) }
+fn u32ToF64(v: u32) -> f64 { return u32.toF64(v) }
+
+effect fn measure(which: u32, x: &[f32], y: &[f32], text: &[u8]) -> List<f64>
+  ! OutOfMemoryError
+  ? &mut MonotonicClock | &mut Allocator {
+  drop run sample(which, x, y, text, 3)
+  let mut samples = List<f64>.make()
+  let mut s: usize = 0
+  while s < SAMPLES {
+    run samples.append(run sample(which, x, y, text, 10))
+    s = s + 1
+  }
+  return move samples
+}
+
+fn verdictText(v: Verdict) -> string<'static> {
+  return match v {
+    Verdict.Faster => "faster"
+    Verdict.Slower => "slower"
+    Verdict.Same => "same"
+  }
+}
+
+effect fn compare(name: string, scalar: &List<f64>, vector: &List<f64>) -> ()
+  ! OutOfMemoryError
+  ? &mut Allocator {
+  let a = run Statistics.summary(scalar.asSlice())
+  let b = run Statistics.summary(vector.asSlice())
+  let ratio = run Statistics.ratio(vector.asSlice(), scalar.asSlice(), 0.01)
+  StderrWriter.print("{:<6} scalar median {:>8.1} us [{:.1}..{:.1}]   simd median {:>7.1} us [{:.1}..{:.1}]   speedup {:.2}x (simd/scalar {:.3} [{:.3}..{:.3}] {})\n",
+    &.(name, a.median, a.low, a.high, b.median, b.low, b.high, a.median / b.median, ratio.value, ratio.low, ratio.high, verdictText(ratio.verdict)))
+}
+
+effect fn run_all() -> ()
+  ! OutOfMemoryError
+  ? &mut MonotonicClock | &mut Allocator {
+  let mut x = List<f32>.make()
+  let mut y = List<f32>.make()
+  let mut text = List<u8>.make()
+  run x.appendRepeated(0.0, N)
+  run y.appendRepeated(0.0, N)
+  run text.appendRepeated(0, 4 * N)
+  fillFloats(x.asMutSlice(), 1)
+  fillFloats(y.asMutSlice(), 2)
+  fillText(text.asMutSlice())
+  StderrWriter.print("dot:   scalar = {}, simd = {}  ({} floats)\n", &.(dotScalar(x.asSlice(), y.asSlice()), dotSimd(x.asSlice(), y.asSlice()), N))
+  StderrWriter.print("count: scalar = {}, simd = {}  ('e' in {} bytes)\n", &.(countScalar(text.asSlice(), 101), countSimd(text.asSlice(), 101), 4 * N))
+  let d0 = run measure(0, x.asSlice(), y.asSlice(), text.asSlice())
+  let d1 = run measure(1, x.asSlice(), y.asSlice(), text.asSlice())
+  let c0 = run measure(2, x.asSlice(), y.asSlice(), text.asSlice())
+  let c1 = run measure(3, x.asSlice(), y.asSlice(), text.asSlice())
+  run compare("dot", &d0, &d1)
+  run compare("count", &c0, &c1)
+}
+
+pub effect fn main() -> i32
+  ! OutOfMemoryError {
+  StderrWriter.print("SIMD width preferred by this build: {} bytes (hardware vectors: {})\n", &.(simd.preferredBytes(), simd.hardware()))
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let mut clock = OsMonotonicClock.make()
+  run run_all() |> Effect.provideMut<MonotonicClock>(&mut clock) |> Effect.provideMut<Allocator>(&mut allocator)
+  return 0
+}

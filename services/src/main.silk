@@ -1,0 +1,42 @@
+import silk.io.writer_native { StderrWriter }
+import silk.core.effect { Effect }
+
+// A service: code asks for it with `? &Greeter`, the caller provides it.
+service Greeter {
+  effect fn greet(n: i32) -> i32 ? &Greeter
+}
+
+struct Loud { times: i32 }
+struct Quiet {}
+
+impl Greeter for Loud {
+  effect fn greet(self: &Self, n: i32) -> i32 {
+    StderrWriter.print("HELLO #{}!!!\n", &.(n))
+    return n * self.times
+  }
+}
+
+impl Greeter for Quiet {
+  effect fn greet(self: &Self, n: i32) -> i32 {
+    StderrWriter.print("hi #{}\n", &.(n))
+    return n
+  }
+}
+
+// Same code, different behaviour depending on the provider.
+effect fn greetThree() -> i32
+  ? &Greeter {
+  let a = run Greeter.greet(1)
+  let b = run Greeter.greet(2)
+  let c = run Greeter.greet(3)
+  return a + b + c
+}
+
+pub fn main() -> i32 {
+  let loud = Loud { times: 10 }
+  let quiet = Quiet {}
+  let x = run Effect.provide(greetThree(), &loud)
+  let y = run Effect.provide(greetThree(), &quiet)
+  StderrWriter.print("loud total {}, quiet total {}\n", &.(x, y))
+  return 0
+}

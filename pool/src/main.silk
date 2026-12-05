@@ -1,0 +1,71 @@
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.concurrency.fiber { Cancelled }
+import silk.concurrency.thread_native { NativeThread, SpawnError }
+import silk.concurrency.thread_pool { Pool, ThreadPool }
+
+fn fibSeq(n: i64) -> i64 {
+  if n < 2 { return n }
+  return fibSeq(n - 1) + fibSeq(n - 2)
+}
+
+// Fork-join fib: split until n is small, then go sequential.
+// Each fork is a fiber the pool's worker threads can steal.
+effect fn fibPar(pool: Pool, n: i64) -> i64
+  ! OutOfMemoryError | Cancelled {
+  if n < 25 {
+    return fibSeq(n)
+  }
+  let left = run pool.fork(fibPar(pool.clone(), n - 1))
+  let right = run fibPar(pool.clone(), n - 2)
+  let l = run left.join()
+  return l + right
+}
+
+// Parallel sum of i*i over [from, to) by recursive halving.
+effect fn sumSquares(pool: Pool, from: i64, to: i64) -> i64
+  ! OutOfMemoryError | Cancelled {
+  if to - from <= 100000 {
+    let mut total: i64 = 0
+    let mut i = from
+    while i < to {
+      total = total + (i % 1000) * (i % 1000)
+      i = i + 1
+    }
+    return total
+  }
+  let mid = from + (to - from) / 2
+  let low = run pool.fork(sumSquares(pool.clone(), from, mid))
+  let high = run sumSquares(pool.clone(), mid, to)
+  let l = run low.join()
+  return l + high
+}
+
+effect fn program() -> i32
+  ! OutOfMemoryError | SpawnError | Cancelled {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let workers = NativeThread.processorCount()
+  let threads = run ThreadPool.make(workers) |> Effect.provideMut<Allocator>(&mut allocator)
+  let pool = threads.pool()
+  StderrWriter.print("thread pool with {} workers\n", &.(workers))
+
+  let f = run pool.block(fibPar(pool.clone(), 38))
+  StderrWriter.print("fibPar(38) = {} (expected 39088169)\n", &.(f))
+
+  let s = run pool.block(sumSquares(pool.clone(), 0, 50000000))
+  // each block of 1000 sums to 332833500; 50,000 blocks
+  let expected: i64 = 332833500 * 50000
+  StderrWriter.print("sumSquares = {} (expected {})\n", &.(s, expected))
+  return 0
+}
+
+effect fn failed<E>(error: E) -> i32 {
+  drop error
+  StderrWriter.print("failed\n", &.())
+  return 1
+}
+
+pub fn main() -> i32 {
+  return run Effect.catchAll(program(), failed)
+}

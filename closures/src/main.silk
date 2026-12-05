@@ -1,0 +1,59 @@
+import silk.io.writer_native { StderrWriter }
+import silk.core.effect { Effect }
+
+// Higher-order function: takes a function value.
+fn applyTwice(f: fn(i32) -> i32, x: i32) -> i32 {
+  return f(f(x))
+}
+
+fn inc(x: i32) -> i32 { return x + 1 }
+fn sq(x: i32) -> i32 { return x * x }
+
+// Fold over a slice with any combining function.
+fn fold(xs: &[i32], start: i32, f: fn(i32, i32) -> i32) -> i32 {
+  let mut acc = start
+  let mut i: usize = 0
+  while i < xs.length {
+    acc = f(acc, xs[i])
+    i = i + 1
+  }
+  return acc
+}
+
+fn add(a: i32, b: i32) -> i32 { return a + b }
+fn maxOf(a: i32, b: i32) -> i32 { if a > b { return a } return b }
+
+struct TooBig { value: i32 }
+
+effect fn check(x: i32) -> i32
+  ! TooBig {
+  if x > 100 {
+    fail TooBig { value: x }
+  }
+  return x
+}
+
+effect fn recover(e: TooBig) -> i32 {
+  StderrWriter.print("  {} is too big, clamping to 100\n", &.(e.value))
+  return 100
+}
+
+pub fn main() -> i32 {
+  StderrWriter.print("applyTwice(inc, 5) = {}\n", &.(applyTwice(inc, 5)))
+  StderrWriter.print("applyTwice(sq, 5)  = {}\n", &.(applyTwice(sq, 5)))
+  let xs: [i32; 5] = [4, 8, 15, 16, 23]
+  StderrWriter.print("sum = {}, max = {}\n", &.(fold(&xs, 0, add), fold(&xs, 0, maxOf)))
+
+  // A closure that captures a local by reference.
+  let offset = 1000
+  let shifted = |x: i32| -> i32 { return x + offset }
+  StderrWriter.print("closure: shifted(42) = {}\n", &.(shifted(42)))
+
+  // Lazy effect pipeline: nothing runs until `run`.
+  let small = check(7) |> Effect.map(sq) |> Effect.flatMap(check)
+  StderrWriter.print("pipeline built, running...\n", &.())
+  StderrWriter.print("check(7) |> sq |> check = {}\n", &.(run Effect.catchAll(small, recover)))
+  let big = check(11) |> Effect.map(sq) |> Effect.flatMap(check)
+  StderrWriter.print("check(11) |> sq |> check = {}\n", &.(run Effect.catchAll(big, recover)))
+  return 0
+}

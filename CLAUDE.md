@@ -1,0 +1,80 @@
+# silk-examples
+
+Small programs that try out the Silk language (https://github.com/silk-lang/silk) on Windows 11.
+Silk 0.1.0-dev.119 is installed through Scoop at `~/scoop/apps/silk/current`.
+
+## Build and run
+
+`silk run`, `silk build` and `silk plan` fail on Windows with "paths must be absolute…"
+(silk-lang/silk#3437). Build with `build.nu`, which writes a request file per example and runs
+`silk compile --request` on it:
+
+```nu
+nu build.nu                     # build every example into build/
+nu build.nu fizz door --run     # build, then run from build/
+nu build.nu --list              # examples and their profile settings
+```
+
+- Generated request files and executables go to `build/` (gitignored).
+- To add an example, make `<name>/src/main.silk` and add a `<name>: {}` entry to `EXAMPLES` in
+  `build.nu`. Profile overrides go in that entry: `dir`, `cpu`, `features`, `optimization`,
+  `debug`, `link`.
+- Request paths must use the form `/C:/a/b`; any other form fails with "invalid path".
+- Optimized builds need `SILK_CLANG` set to Scoop's LLVM clang, otherwise clang fails with
+  `unknown argument: '-cc1'`. `build.nu` sets it.
+- Keep `threading = "single"`. `multi` fails with `UnsupportedCombination: threading` on
+  Windows, and native threads work without it.
+- Compiler warnings fail the build (unused imports and variables included).
+- `hello/` is a `silk new` package (`silk.toml`, `src/tasks.silk`). It is not in `build.nu`.
+
+## Examples
+
+| Example | What it tries |
+|---|---|
+| fizz | FizzBuzz, loops, fib(90) |
+| arrays | fixed arrays, sum, sort |
+| lists | `List`, append and remove |
+| errors | typed errors, `fail` and catch |
+| traits | traits, `Add` operator |
+| closures | closures, higher-order functions |
+| raii | `Drop`, scope-ordered cleanup |
+| rpn | RPN calculator with typed errors |
+| memo | `HashMap` memoization (Collatz) |
+| services | effects as services, swap providers |
+| fibers | fibers, channels, local scheduler |
+| threads | native threads, `Arc`, parallel prime count |
+| pool | thread pool, parallel fib |
+| stealing | work-stealing queue, owner and thieves |
+| httpd | HTTP/1.1 server on raw TCP sockets, 127.0.0.1:8080 |
+| httpget | `NativeHttp` client, HTTP and HTTPS |
+| wsecho | WebSocket echo server, 127.0.0.1:9001; `node wsecho/wsclient.mjs <name> <msg>...` is a client |
+| gpu | OpenCL through C foreign calls: squares 1M ints, ASCII Mandelbrot |
+| jsonplay | JSON parse, typed decode, reflection writer, strict errors |
+| door | statechart: guards, eventless and delayed transitions, xstate export |
+| simdbench | scalar vs SIMD kernels, timed, `silk.bench.statistics`; `simdbench-avx2` is the AVX2 build |
+| clock | time zones, DST gaps, dates, durations, periods, monotonic clock |
+
+`httpd` and `wsecho` wait for a fixed number of clients, so `--run` blocks until they connect.
+`httpget` expects `httpd` on port 8080 for its first two requests.
+
+## Silk notes
+
+- The stdlib is at `~/scoop/apps/silk/current/lib/silk/stdlib/silk`. Module `//!` headers hold
+  examples.
+- No `<<`/`>>`; use `u32.shiftRight(x, n)`.
+- Match on a reference parameter with `match &state.*`. Take a value apart with `match move x`.
+- Enum matches must cover every variant.
+- A `match` cannot sit inside a print argument list; move it to a helper function.
+- Struct fields and return values that hold borrowed strings need `'static`.
+- `String.slice(text, start, length)`: the third argument is a length.
+- A foreign call's return value cannot be ignored (SEM0087).
+- `JsonReflect.write` writes only `pub` fields.
+
+## Windows limitations
+
+- `silk.http.serve` and `silk.net.tcp_server` are Linux-only. `httpd` uses raw sockets instead.
+- The `Benchmarks.main()` harness exits with "this system has no stream transport yet", and
+  `silk task bench` is Linux/macOS only. `simdbench` times with `MonotonicClock`.
+- `f32x8.mulAdd` fails to link on SSE2 builds (`undefined symbol: fmaf`).
+- `gpu/lib/OpenCL.lib` is an import library for `C:\Windows\System32\OpenCL.dll`. `build.nu`
+  makes it from `OpenCL.def` with `llvm-dlltool`.

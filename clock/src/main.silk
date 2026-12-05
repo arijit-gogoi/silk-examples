@@ -1,0 +1,143 @@
+// Time: the system clock and this machine's zone, IANA zones, DST transitions and gaps,
+// calendar dates, durations and periods, and the monotonic clock.
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.core.result { Result }
+import silk.collections.bytes { Bytes }
+import silk.collections.slice { Slice }
+import silk.text.string { String }
+import silk.system.system_clock { SystemClock }
+import silk.system.system_clock_native { OsSystemClock }
+import silk.system.monotonic_clock { MonotonicClock }
+import silk.system.monotonic_clock_native { OsMonotonicClock }
+import silk.time.now { Now }
+import silk.time.duration { Duration }
+import silk.time.period { Period }
+import silk.time.plain_date { PlainDate }
+import silk.time.plain_date_time { PlainDateTime }
+import silk.time.zone { Disambiguation, LocalTimeError }
+import silk.time.zoned { ZonedDateTime }
+import silk.time.zones { LocalZone, NoLocalZoneError, TimeZones, ZoneLookupError }
+import silk.time.zones_native { OsLocalZone, OsTimeZones }
+
+// Prints a zoned time in its RFC 9557 form, such as 2026-12-05T12:55:00+05:30[Asia/Kolkata].
+fn show(label: string, at: ZonedDateTime<'_>) -> () {
+  let mut buffer: [u8; 160] = [0; 160]
+  let length = at.write(&mut buffer, 0)
+  let text = match String.fromUtf8(Slice.view<u8>(&buffer, 0, length)) {
+    Result.Success {value} => value
+    Result.Failure {..} => "?"
+  }
+  StderrWriter.print("  {:<16} {}  ({})\n", &.(label, text, at.abbreviation()))
+}
+
+fn why(error: LocalTimeError) -> string<'static> {
+  return match error {
+    LocalTimeError.Skipped => "Skipped (clocks jump 2:00 -> 3:00)"
+    LocalTimeError.Repeated => "Repeated"
+    LocalTimeError.OutOfRange => "OutOfRange"
+    LocalTimeError.OffsetMismatch => "OffsetMismatch"
+  }
+}
+
+effect fn tour() -> ()
+  ! ZoneLookupError | NoLocalZoneError | OutOfMemoryError
+  ? &mut SystemClock | &mut MonotonicClock | &mut TimeZones | &mut LocalZone | &mut Allocator {
+  // 1. Now, in this machine's zone and around the world.
+  let now = run Now.instant()
+  let localName = run LocalZone.name()
+  StderrWriter.print("now: unix {} s, this machine's zone: {}\n", &.(now.unixSeconds(), String.fromUtf8(Bytes.asSlice(&localName)) |> Result.unwrapOr("?")))
+  let here = run Now.localZone()
+  show("here", ZonedDateTime.make(now, &here))
+  let names = ["UTC", "America/New_York", "Europe/London", "Asia/Tokyo", "Pacific/Chatham", "Asia/Kathmandu"]
+  let mut i: usize = 0
+  while i < 6 {
+    let zone = run TimeZones.zone(names[i])
+    show(names[i], ZonedDateTime.make(now, &zone))
+    i = i + 1
+  }
+
+  // 2. Daylight saving: the next transitions in New York, and a local time that never happens.
+  let newYork = run TimeZones.zone("America/New_York")
+  let mut at = now
+  let mut t = 0
+  while t < 2 {
+    match newYork.nextTransition(at) {
+      Option.Some {value} => {
+        show("NY transition", ZonedDateTime.make(value, &newYork))
+        at = value
+      }
+      Option.None => {}
+    }
+    t = t + 1
+  }
+  let gap = PlainDateTime.fromFields(2027, 3, 14, 2, 30, 0)
+  match ZonedDateTime.fromLocal(gap, &newYork, Disambiguation.Reject) {
+    Result.Success {value} => { show("2:30 reject", value) }
+    Result.Failure {error} => { StderrWriter.print("  2027-03-14 02:30 in New York, Reject -> {}\n", &.(why(error))) }
+  }
+  match ZonedDateTime.fromLocal(gap, &newYork, Disambiguation.Compatible) {
+    Result.Success {value} => { show("2:30 compatible", value) }
+    Result.Failure {..} => {}
+  }
+
+  // 3. Calendar dates.
+  match PlainDate.parse("2024-02-29") {
+    Result.Success {value: leap} => {
+      let nextYear = leap.addDays(365)
+      StderrWriter.print("2024-02-29 is a {:?}, day {} of the year; +365 days = {} ({:?}); Feb 2024 has {} days\n", &.(leap.weekday(), leap.dayOfYear(), nextYear, nextYear.weekday(), leap.daysInMonth()))
+      let today = run Now.dateIn(&here)
+      match PlainDate.parse("2027-01-01") {
+        Result.Success {value: newYear} => { StderrWriter.print("today is {} ({:?}); {} days until 2027-01-01\n", &.(today, today.weekday(), today.daysUntil(newYear))) }
+        Result.Failure {..} => {}
+      }
+    }
+    Result.Failure {..} => {}
+  }
+  match PlainDate.parse("2026-02-30") {
+    Result.Success {value} => { StderrWriter.print("accepted {}\n", &.(value)) }
+    Result.Failure {..} => { StderrWriter.print("2026-02-30 rejected by the parser\n", &.()) }
+  }
+
+  // 4. Durations (exact) and periods (calendar), and a monotonic measurement.
+  let total = Duration.fromHours(1) + Duration.fromMinutes(30) + Duration.fromMilliseconds(250)
+  StderrWriter.print("1h + 30m + 250ms = {} ({} whole seconds)\n", &.(total, total.wholeSeconds()))
+  match Period.parse("P1M") {
+    Result.Success {value: month} => {
+      let jan31 = ZonedDateTime.fromLocal(PlainDateTime.fromFields(2027, 1, 31, 9, 0, 0), &newYork, Disambiguation.Compatible)
+      match move jan31 {
+        Result.Success {value} => {
+          show("2027-01-31", value)
+          show("+ P1M", value.addPeriod(month))
+        }
+        Result.Failure {..} => {}
+      }
+    }
+    Result.Failure {..} => {}
+  }
+  let start = run MonotonicClock.now()
+  run MonotonicClock.waitFor(50ms)
+  let slept = (run MonotonicClock.now()).since(start)
+  StderrWriter.print("waitFor(50ms) took {}\n", &.(slept))
+}
+
+effect fn failed(error: ZoneLookupError | NoLocalZoneError | OutOfMemoryError) -> () {
+  StderrWriter.print("time tour failed\n", &.())
+}
+
+pub effect fn main() -> i32 {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let mut system = OsSystemClock.make()
+  let mut monotonic = OsMonotonicClock.make()
+  let mut zones = OsTimeZones.make()
+  let mut local = OsLocalZone.make()
+  run Effect.catchAll(tour(), failed)
+    |> Effect.provideMut<SystemClock>(&mut system)
+    |> Effect.provideMut<MonotonicClock>(&mut monotonic)
+    |> Effect.provideMut<TimeZones>(&mut zones)
+    |> Effect.provideMut<LocalZone>(&mut local)
+    |> Effect.provideMut<Allocator>(&mut allocator)
+  return 0
+}

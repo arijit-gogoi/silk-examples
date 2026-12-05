@@ -1,0 +1,47 @@
+// HTTP client: GET over plain HTTP (local) and HTTPS (TLS) with NativeHttp.
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.core.result { Result }
+import silk.http.client { Http, HttpError, Request }
+import silk.http.client_native { NativeHttp }
+import silk.text.string { String }
+
+effect fn get(url: string) -> ()
+  ! OutOfMemoryError ? &mut Http | &mut Allocator {
+  let sent = run Effect.result(Http.send(Request.get(url)))
+  match move sent {
+    Result.Success {value} => {
+      let response = move value
+      StderrWriter.print("GET {} -> {} ({} bytes)\n", &.(url, response.status(), response.body().length))
+      let text = run Effect.result(response.text())
+      match move text {
+        Result.Success {value: body} => {
+          let n = String.byteLength(body)
+          let mut show = n
+          if show > 120 { show = 120 }
+          StderrWriter.print("  {}\n", &.(String.slice(body, 0, show)))
+        }
+        Result.Failure {..} => { StderrWriter.print("  (body is not text)\n", &.()) }
+      }
+    }
+    Result.Failure {error} => {
+      match move error {
+        HttpError e => { StderrWriter.print("GET {} failed: {:?}: {}\n", &.(url, e.kind, e.message)) }
+        OutOfMemoryError e => { fail move e }
+      }
+    }
+  }
+}
+
+pub effect fn main() -> i32
+  ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let mut http = NativeHttp.make().header("User-Agent", "silk-try").timeoutSeconds(10)
+  run get("http://127.0.0.1:8080/json") |> Effect.provideMut<Http>(&mut http) |> Effect.provideMut<Allocator>(&mut allocator)
+  run get("http://127.0.0.1:8080/hello?name=silk") |> Effect.provideMut<Http>(&mut http) |> Effect.provideMut<Allocator>(&mut allocator)
+  run get("https://example.com/") |> Effect.provideMut<Http>(&mut http) |> Effect.provideMut<Allocator>(&mut allocator)
+  run get("https://www.google.com/") |> Effect.provideMut<Http>(&mut http) |> Effect.provideMut<Allocator>(&mut allocator)
+  run get("https://api.github.com/zen") |> Effect.provideMut<Http>(&mut http) |> Effect.provideMut<Allocator>(&mut allocator)
+  return 0
+}

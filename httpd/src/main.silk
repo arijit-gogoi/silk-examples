@@ -1,0 +1,166 @@
+// A small HTTP/1.1 server on raw TCP sockets.
+// silk.http.serve (the high-level Server) only builds on Linux, so this one
+// accepts sockets itself, reads the request line, and writes a response.
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.core.result { Result }
+import silk.collections.slice { Slice }
+import silk.io.byte_duplex { ByteDuplex, ByteIoError, ReadTransfer }
+import silk.net.socket_native { Connection, ListenOptions, NativeSocketError, accept, listen }
+import silk.net.address { Endpoint, IpAddress, Ipv4Address, Port }
+import silk.system.monotonic_clock { MonotonicClock }
+import silk.system.monotonic_clock_native { OsMonotonicClock }
+import silk.text.string { String }
+import silk.time.mark { Mark }
+import silk.num.u64
+import silk.num.usize
+
+const REQUESTS: u64 = 6 // serve this many requests, then exit
+
+// Appends the decimal digits of `value`.
+effect fn appendNum(text: &mut String, value: u64) -> () ! OutOfMemoryError ? &mut Allocator {
+  if value >= 10 { run appendNum(&mut text.*, value / 10) }
+  run text.append(String.slice("0123456789", u64.toUsize(value % 10), 1))
+}
+
+// Returns the n-th space-separated word of the first line (0 = method, 1 = target).
+fn word(request: string, n: usize) -> string {
+  let length = String.byteLength(request)
+  let mut start: usize = 0
+  let mut index: usize = 0
+  let mut seen: usize = 0
+  while index <= length {
+    let atEnd = index == length
+    let mut separator = atEnd
+    if !atEnd {
+      let c = String.slice(request, index, 1)
+      separator = c == " " || c == "\r" || c == "\n"
+    }
+    if separator {
+      if seen == n { return String.slice(request, start, index - start) }
+      seen = seen + 1
+      start = index + 1
+      if !atEnd && String.slice(request, index, 1) != " " { return "" }
+    }
+    index = index + 1
+  }
+  return ""
+}
+
+// Returns the value after `name=` in the target's query, or `fallback`.
+fn query<'a>(target: string<'a>, name: string, fallback: string<'a>) -> string<'a> {
+  return match String.find(target, name) {
+    Option.Some {value} => {
+      let from = value + String.byteLength(name)
+      let rest = String.slice(target, from, String.byteLength(target) - from)
+      return match String.find(rest, "&") {
+        Option.Some {value: amp} => String.slice(rest, 0, amp)
+        Option.None => rest
+      }
+    }
+    Option.None => fallback
+  }
+}
+
+effect fn writeAll(connection: &mut Connection, data: &[u8]) -> () ! ByteIoError ? &mut MonotonicClock {
+  let mut offset: usize = 0
+  while offset < data.length {
+    let sent = run ByteDuplex.writeSome(Slice.view(data, offset, data.length - offset), Option<Mark>.none())
+      |> Effect.provideMut<ByteDuplex>(&mut connection.*)
+    offset = offset + sent
+  }
+}
+
+effect fn handle(connection: &mut Connection, visit: u64) -> ()
+  ! ByteIoError | OutOfMemoryError ? &mut MonotonicClock | &mut Allocator {
+  let mut buffer: [u8; 4096] = [0; 4096]
+  let count = match move run ByteDuplex.readSome(&mut buffer, Option<Mark>.none())
+    |> Effect.provideMut<ByteDuplex>(&mut connection.*) {
+    ReadTransfer.Data { count } => count
+    ReadTransfer.End => { return () }
+  }
+  let request = match String.fromUtf8(Slice.view(&buffer, 0, count)) {
+    Result.Success {value} => value
+    Result.Failure {..} => ""
+  }
+  let method = word(request, 0)
+  let target = word(request, 1)
+  let mut path = target
+  match String.find(target, "?") {
+    Option.Some {value} => { path = String.slice(target, 0, value) }
+    Option.None => {}
+  }
+
+  // Route.
+  let mut status = "200 OK"
+  let mut kind = "text/plain"
+  let mut body = String.make()
+  if path == "/" {
+    kind = "text/html"
+    run body.append("<h1>Hello from Silk</h1><p>You are visitor #")
+    run appendNum(&mut body, visit)
+    run body.append("</p>\n")
+  } else if path == "/hello" {
+    run body.append("Hello, ")
+    run body.append(query(target, "name=", "stranger"))
+    run body.append("!\n")
+  } else if path == "/json" {
+    kind = "application/json"
+    run body.append("{\"language\":\"silk\",\"visit\":")
+    run appendNum(&mut body, visit)
+    run body.append(",\"ok\":true}\n")
+  } else {
+    status = "404 Not Found"
+    run body.append("Not found: ")
+    run body.append(path)
+    run body.append("\n")
+  }
+  StderrWriter.print("#{} {} {} -> {}\n", &.(visit, method, target, status))
+
+  let mut head = String.make()
+  run head.append("HTTP/1.1 ")
+  run head.append(status)
+  run head.append("\r\nContent-Type: ")
+  run head.append(kind)
+  run head.append("\r\nServer: silk\r\nConnection: close\r\nContent-Length: ")
+  run appendNum(&mut head, usize.toU64(body.ownedByteLength()))
+  run head.append("\r\n\r\n")
+  run writeAll(&mut connection.*, head.ownedUtf8Bytes())
+  run writeAll(&mut connection.*, body.ownedUtf8Bytes())
+}
+
+effect fn program() -> i32
+  ! NativeSocketError | ByteIoError | OutOfMemoryError ? &mut MonotonicClock | &mut Allocator {
+  let local = Endpoint.make(
+    IpAddress.V4 { value: Ipv4Address.fromOctets([127, 0, 0, 1]) },
+    Port.fromU16(8080)
+  )
+  let mut listener = run listen(local, ListenOptions.defaults())
+  StderrWriter.print("listening on http://127.0.0.1:8080 for {} requests\n", &.(REQUESTS))
+  let mut visit: u64 = 1
+  while visit <= REQUESTS {
+    let accepted = run accept(&mut listener, Option<Mark>.none())
+    let mut connection = accepted.intoConnection()
+    run handle(&mut connection, visit)
+    run connection.close()
+    visit = visit + 1
+  }
+  StderrWriter.print("done\n", &.())
+  return 0
+}
+
+effect fn failed<E>(error: E) -> i32 {
+  drop error
+  StderrWriter.print("server failed\n", &.())
+  return 1
+}
+
+pub fn main() -> i32 {
+  let mut clock = OsMonotonicClock.make()
+  let mut allocator = Allocator.systemAllocatorProvider()
+  return run Effect.catchAll(program(), failed)
+    |> Effect.provideMut<MonotonicClock>(&mut clock)
+    |> Effect.provideMut<Allocator>(&mut allocator)
+}

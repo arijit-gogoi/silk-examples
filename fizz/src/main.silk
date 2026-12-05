@@ -1,0 +1,32 @@
+import silk.io.writer_native { StderrWriter }
+
+fn fib(n: u64) -> u64 {
+  let mut a: u64 = 0
+  let mut b: u64 = 1
+  let mut i: u64 = 0
+  while i < n {
+    let next = a + b
+    a = b
+    b = next
+    i = i + 1
+  }
+  return a
+}
+
+pub fn main() -> i32 {
+  let mut i = 1
+  while i <= 15 {
+    if i % 15 == 0 {
+      StderrWriter.print("FizzBuzz\n", &.())
+    } else if i % 3 == 0 {
+      StderrWriter.print("Fizz\n", &.())
+    } else if i % 5 == 0 {
+      StderrWriter.print("Buzz\n", &.())
+    } else {
+      StderrWriter.print("{}\n", &.(i))
+    }
+    i = i + 1
+  }
+  StderrWriter.print("fib(90) = {}\n", &.(fib(90)))
+  return 0
+}

@@ -1,0 +1,188 @@
+// A keypad door as a statechart: guarded rows, an eventless guard, a delayed transition,
+// context, and effects queued as values. Then the chart as data: shortest paths and xstate JSON.
+import silk.io.writer { Writer }
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.collections.list { List }
+import silk.machine.chart { Chart, Enqueue, Machine, Machines, Next }
+import silk.machine.snapshot { Snapshot, Steps, TransitionLoopError }
+import silk.machine.definition { Definitions }
+import silk.machine.paths { Paths }
+import silk.machine.xstate { Xstate }
+
+union Door {
+  Closed,
+  Open,
+  Locked,
+  Alarm,
+}
+
+union DoorEvent {
+  Pull,
+  Push,
+  Lock,
+  Unlock { code: u32 },
+}
+
+union Signal {
+  Beep,
+  Siren,
+  Quiet,
+}
+
+struct Keypad {
+  wrong: u32,
+}
+
+const CODE: u32 = 1234
+
+fn rightCode(keypad: &Keypad, event: &DoorEvent) -> bool {
+  return match &event.* {
+    DoorEvent.Unlock {code} => code == CODE
+    _ => false
+  }
+}
+
+fn tooManyTries(keypad: &Keypad) -> bool {
+  return keypad.wrong >= 3
+}
+
+impl Machine<DoorEvent, Keypad, Signal> for Door {
+  static fn chart() -> Chart<Door, DoorEvent, Keypad, Signal> {
+    return Chart<Door, DoorEvent, Keypad, Signal>.of()
+      |> Chart.initial(Door.Closed)
+      |> Chart.on("Closed", "Pull", Door.Open)
+      |> Chart.on("Open", "Push", Door.Closed)
+      |> Chart.on("Closed", "Lock", Door.Locked)
+      |> Chart.onWhen("Locked", "Unlock", Door.Closed, rightCode)
+      |> Chart.alwaysWhen("Locked", Door.Alarm, tooManyTries)
+      |> Chart.after("Alarm", 30s, Door.Locked)
+  }
+
+  // A wrong code is handled here: count it and beep, and stay locked.
+  effect fn handle(state: &Door, context: &mut Keypad, event: &DoorEvent, enq: &mut Enqueue<DoorEvent, Signal>) -> Next<Door>
+    ! OutOfMemoryError
+    ? &mut Allocator {
+    match &state.* {
+      Door.Locked => {
+        match &event.* {
+          DoorEvent.Unlock {code} => {
+            if code != CODE {
+              context.wrong = context.wrong + 1
+              run enq.perform(Signal.Beep)
+              return Next<Door>.Stay
+            }
+          }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+    return Next<Door>.Pass
+  }
+
+  effect fn enter(state: &Door, context: &mut Keypad, enq: &mut Enqueue<DoorEvent, Signal>) -> ()
+    ! OutOfMemoryError
+    ? &mut Allocator {
+    match &state.* {
+      Door.Alarm => { run enq.perform(Signal.Siren) }
+      _ => {}
+    }
+  }
+
+  effect fn exit(state: &Door, context: &mut Keypad, enq: &mut Enqueue<DoorEvent, Signal>) -> ()
+    ! OutOfMemoryError
+    ? &mut Allocator {
+    match &state.* {
+      Door.Alarm => {
+        context.wrong = 0
+        run enq.perform(Signal.Quiet)
+      }
+      _ => {}
+    }
+  }
+}
+
+effect fn show(label: string, door: &mut Snapshot<Door, DoorEvent, Keypad, Signal>) -> ()
+  ! OutOfMemoryError
+  ? &mut Allocator {
+  let mut names = List<string<'static>>.make()
+  run Machines.active<Door, DoorEvent, Keypad, Signal>(&door.value, &mut names)
+  StderrWriter.print("{:<22} t={:>3}s  state={:<12} wrong={}", &.(label, door.clock / 1000000000, names.get(0), door.context.wrong))
+  let effects = door.pending.asSlice()
+  let mut i: usize = 0
+  while i < effects.length {
+    match &effects[i] {
+      Signal.Beep => { StderrWriter.print("  [beep]", &.()) }
+      Signal.Siren => { StderrWriter.print("  [SIREN]", &.()) }
+      Signal.Quiet => { StderrWriter.print("  [quiet]", &.()) }
+    }
+    i = i + 1
+  }
+  StderrWriter.print("\n", &.())
+  door.pending.clear()
+}
+
+effect fn story() -> ()
+  ! OutOfMemoryError | TransitionLoopError
+  ? &mut Allocator {
+  let s: u64 = 1000000000
+  let mut door = run Steps.begin<Door, DoorEvent, Keypad, Signal>(Keypad { wrong: 0 }, 0)
+  run show("start", &mut door)
+  drop run Steps.send(&mut door, DoorEvent.Pull)
+  run show("pull", &mut door)
+  let handled = run Steps.send(&mut door, DoorEvent.Lock)
+  run show("lock while open", &mut door)
+  StderrWriter.print("  (lock handled: {})\n", &.(handled))
+  drop run Steps.send(&mut door, DoorEvent.Push)
+  drop run Steps.send(&mut door, DoorEvent.Lock)
+  run show("push, lock", &mut door)
+  drop run Steps.send(&mut door, DoorEvent.Unlock { code: 1111 })
+  run show("unlock 1111", &mut door)
+  drop run Steps.send(&mut door, DoorEvent.Unlock { code: 2222 })
+  run show("unlock 2222", &mut door)
+  drop run Steps.send(&mut door, DoorEvent.Unlock { code: 3333 })
+  run show("unlock 3333", &mut door)
+  drop run Steps.send(&mut door, DoorEvent.Unlock { code: 1234 })
+  run show("unlock 1234 in alarm", &mut door)
+  drop run Steps.advance(&mut door, 10 * s)
+  run show("advance 10s", &mut door)
+  drop run Steps.advance(&mut door, 31 * s)
+  run show("advance 31s", &mut door)
+  drop run Steps.send(&mut door, DoorEvent.Unlock { code: 1234 })
+  run show("unlock 1234", &mut door)
+
+  // The chart as data.
+  let definition = run Definitions.of<Door, DoorEvent, Keypad, Signal>()
+  let paths = run Paths.shortest(&definition, definition.name.view())
+  StderrWriter.print("\nshortest paths in chart {}:\n", &.(definition.name.view()))
+  let all = paths.asSlice()
+  let mut i: usize = 0
+  while i < all.length {
+    StderrWriter.print("  {:<14}", &.(all[i].state.view()))
+    let steps = all[i].steps.asSlice()
+    let mut j: usize = 0
+    while j < steps.length {
+      StderrWriter.print(" {}", &.(steps[j].view()))
+      j = j + 1
+    }
+    StderrWriter.print("\n", &.())
+    i = i + 1
+  }
+  let unreachable = run Paths.unreachable(&definition, definition.name.view())
+  StderrWriter.print("unreachable states: {}\n\nxstate config:\n", &.(unreachable.length()))
+  let mut out = StderrWriter.make()
+  drop run Effect.result(Xstate.write(&definition)) |> Effect.provideMut<Writer>(&mut out)
+  StderrWriter.print("\n", &.())
+}
+
+effect fn failed(error: OutOfMemoryError | TransitionLoopError) -> () {
+  StderrWriter.print("machine failed\n", &.())
+}
+
+pub effect fn main() -> i32 {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  run Effect.catchAll(story(), failed) |> Effect.provideMut<Allocator>(&mut allocator)
+  return 0
+}

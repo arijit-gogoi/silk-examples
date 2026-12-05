@@ -1,0 +1,157 @@
+// GPU compute from Silk: call OpenCL (the AMD driver's OpenCL.dll) through Silk's C foreign calls.
+// Kernel 1 squares 1M integers on the GPU, and the CPU checks every result.
+// Kernel 2 renders a Mandelbrot set on the GPU, and the CPU prints it as ASCII art.
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.mem.pointer { Pointer }
+import silk.collections.list { List }
+import silk.collections.slice { Slice }
+import silk.core.effect { Effect }
+import silk.core.result { Result }
+import silk.text.string { String }
+import silk.num.usize
+import silk.num.u32
+import silk.num.u8
+
+unsafe extern "C" fn clGetPlatformIDs(count: u32, platforms: ?*mut ?*mut u8, found: ?*mut u32) -> i32
+unsafe extern "C" fn clGetDeviceIDs(platform: ?*mut u8, kind: u64, count: u32, devices: ?*mut ?*mut u8, found: ?*mut u32) -> i32
+unsafe extern "C" fn clGetDeviceInfo(device: ?*mut u8, name: u32, size: usize, value: ?[*]mut u8, written: ?*mut usize) -> i32
+unsafe extern "C" fn clCreateContext(properties: ?*const isize, count: u32, devices: *const ?*mut u8, notify: ?*mut u8, data: ?*mut u8, error: *mut i32) -> ?*mut u8
+unsafe extern "C" fn clCreateCommandQueue(context: ?*mut u8, device: ?*mut u8, properties: u64, error: *mut i32) -> ?*mut u8
+unsafe extern "C" fn clCreateProgramWithSource(context: ?*mut u8, count: u32, sources: *const ?[*]const u8, lengths: *const usize, error: *mut i32) -> ?*mut u8
+unsafe extern "C" fn clBuildProgram(program: ?*mut u8, count: u32, devices: *const ?*mut u8, options: ?[*]const u8, notify: ?*mut u8, data: ?*mut u8) -> i32
+unsafe extern "C" fn clGetProgramBuildInfo(program: ?*mut u8, device: ?*mut u8, name: u32, size: usize, value: ?[*]mut u8, written: ?*mut usize) -> i32
+unsafe extern "C" fn clCreateKernel(program: ?*mut u8, name: ?[*]const u8, error: *mut i32) -> ?*mut u8
+unsafe extern "C" fn clCreateBuffer(context: ?*mut u8, flags: u64, size: usize, host: ?*mut u8, error: *mut i32) -> ?*mut u8
+unsafe extern "C" fn clSetKernelArg(kernel: ?*mut u8, index: u32, size: usize, value: *const u8) -> i32
+unsafe extern "C" fn clEnqueueNDRangeKernel(queue: ?*mut u8, kernel: ?*mut u8, dimensions: u32, offset: ?*const usize, global: *const usize, local: ?*const usize, waits: u32, waitList: ?*const ?*mut u8, event: ?*mut ?*mut u8) -> i32
+unsafe extern "C" fn clEnqueueReadBuffer(queue: ?*mut u8, buffer: ?*mut u8, blocking: u32, offset: usize, size: usize, host: ?[*]mut u8, waits: u32, waitList: ?*const ?*mut u8, event: ?*mut ?*mut u8) -> i32
+unsafe extern "C" fn clFinish(queue: ?*mut u8) -> i32
+unsafe extern "C" fn clReleaseMemObject(buffer: ?*mut u8) -> i32
+unsafe extern "C" fn clReleaseKernel(kernel: ?*mut u8) -> i32
+unsafe extern "C" fn clReleaseProgram(program: ?*mut u8) -> i32
+unsafe extern "C" fn clReleaseCommandQueue(queue: ?*mut u8) -> i32
+unsafe extern "C" fn clReleaseContext(context: ?*mut u8) -> i32
+
+const DEVICE_TYPE_GPU: u64 = 4
+const DEVICE_NAME: u32 = 0x102B
+const DEVICE_MAX_COMPUTE_UNITS: u32 = 0x1002
+const PROGRAM_BUILD_LOG: u32 = 0x1183
+const MEM_WRITE_ONLY: u64 = 2
+const N: usize = 1048576
+const WIDTH: usize = 78
+const HEIGHT: usize = 32
+
+const KERNELS: string = "__kernel void square(__global uint* out) {\n  uint i = get_global_id(0);\n  out[i] = i * i + 7u;\n}\n__kernel void mandel(__global uchar* out, int w, int h) {\n  int x = get_global_id(0); int y = get_global_id(1);\n  float cr = -2.2f + 3.0f * x / w; float ci = -1.2f + 2.4f * y / h;\n  float zr = 0.0f; float zi = 0.0f; int n = 0;\n  while (n < 255 && zr * zr + zi * zi < 4.0f) { float t = zr * zr - zi * zi + cr; zi = 2.0f * zr * zi + ci; zr = t; n++; }\n  out[y * w + x] = (uchar)n;\n}\n"
+
+fn check(what: string, code: i32) -> () {
+  if code != 0 {
+    StderrWriter.print("{} failed with OpenCL error {}\n", &.(what, code))
+    Intrinsic.trap("OpenCL call failed")
+  }
+}
+
+fn setArg<T>(kernel: ?*mut u8, index: u32, value: &T, size: usize) -> () {
+  check("clSetKernelArg", unsafe clSetKernelArg(kernel, index, size, unsafe Pointer.cast<T, u8>(Pointer.fromRef(value))))
+}
+
+pub effect fn main() -> i32
+  ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let mut error: i32 = 0
+
+  // Pick the first GPU of the first platform.
+  let mut platform: ?*mut u8 = Pointer.null<u8>()
+  check("clGetPlatformIDs", unsafe clGetPlatformIDs(1, Pointer.fromMutRef(&mut platform), Pointer.null<u32>()))
+  let mut device: ?*mut u8 = Pointer.null<u8>()
+  check("clGetDeviceIDs", unsafe clGetDeviceIDs(platform, DEVICE_TYPE_GPU, 1, Pointer.fromMutRef(&mut device), Pointer.null<u32>()))
+  let mut name: [u8; 256] = [0; 256]
+  let mut nameLength: usize = 0
+  check("clGetDeviceInfo", unsafe clGetDeviceInfo(device, DEVICE_NAME, 256, Pointer.fromMutSlice(&mut name), Pointer.fromMutRef(&mut nameLength)))
+  let mut units: [u32; 1] = [0; 1]
+  check("clGetDeviceInfo", unsafe clGetDeviceInfo(device, DEVICE_MAX_COMPUTE_UNITS, 4, Pointer.fromMutSlice(Slice.asMutBytes<u32>(&mut units)), Pointer.null<usize>()))
+  let deviceName = match String.fromUtf8(Slice.view<u8>(&name, 0, nameLength - 1)) {
+    Result.Success {value} => value
+    Result.Failure {..} => "?"
+  }
+  StderrWriter.print("GPU: {} ({} compute units)\n", &.(deviceName, units[0]))
+
+  // Context, queue, and the program compiled for the GPU at run time.
+  let context = unsafe clCreateContext(Pointer.null<isize>(), 1, Pointer.fromRef(&device), Pointer.null<u8>(), Pointer.null<u8>(), Pointer.fromMutRef(&mut error))
+  check("clCreateContext", error)
+  let queue = unsafe clCreateCommandQueue(context, device, 0, Pointer.fromMutRef(&mut error))
+  check("clCreateCommandQueue", error)
+  let source: ?[*]const u8 = Pointer.fromSlice(String.utf8Bytes(KERNELS))
+  let sourceLength = String.byteLength(KERNELS)
+  let program = unsafe clCreateProgramWithSource(context, 1, Pointer.fromRef(&source), Pointer.fromRef(&sourceLength), Pointer.fromMutRef(&mut error))
+  check("clCreateProgramWithSource", error)
+  let built = unsafe clBuildProgram(program, 1, Pointer.fromRef(&device), Pointer.fromSlice(b"\x00"), Pointer.null<u8>(), Pointer.null<u8>())
+  if built != 0 {
+    let mut log: [u8; 4096] = [0; 4096]
+    let mut logLength: usize = 0
+    check("clGetProgramBuildInfo", unsafe clGetProgramBuildInfo(program, device, PROGRAM_BUILD_LOG, 4096, Pointer.fromMutSlice(&mut log), Pointer.fromMutRef(&mut logLength)))
+    StderrWriter.print("build log: {:?}\n", &.(Slice.view<u8>(&log, 0, logLength)))
+    check("clBuildProgram", built)
+  }
+
+  // Kernel 1: out[i] = i * i + 7 for 1M items.
+  let square = unsafe clCreateKernel(program, Pointer.fromSlice(b"square\x00"), Pointer.fromMutRef(&mut error))
+  check("clCreateKernel square", error)
+  let squares = unsafe clCreateBuffer(context, MEM_WRITE_ONLY, N * 4, Pointer.null<u8>(), Pointer.fromMutRef(&mut error))
+  check("clCreateBuffer", error)
+  setArg<?*mut u8>(square, 0, &squares, 8)
+  let global: usize = N
+  check("clEnqueueNDRangeKernel square", unsafe clEnqueueNDRangeKernel(queue, square, 1, Pointer.null<usize>(), Pointer.fromRef(&global), Pointer.null<usize>(), 0, Pointer.null<?*mut u8>(), Pointer.null<?*mut u8>()))
+  let mut results = List<u32>.make()
+  run results.appendRepeated(0, N) |> Effect.provideMut<Allocator>(&mut allocator)
+  check("clEnqueueReadBuffer", unsafe clEnqueueReadBuffer(queue, squares, 1, 0, N * 4, Pointer.fromMutSlice(Slice.asMutBytes<u32>(results.asMutSlice())), 0, Pointer.null<?*mut u8>(), Pointer.null<?*mut u8>()))
+  let view = results.asMutSlice()
+  let mut wrong: usize = 0
+  let mut i: usize = 0
+  while i < N {
+    let k = usize.wrappingToU32(i)
+    if view[i] != u32.wrappingAdd(u32.wrappingMultiply(k, k), 7) { wrong = wrong + 1 }
+    i = i + 1
+  }
+  StderrWriter.print("square: {} items on the GPU, {} wrong, out[1000] = {}, out[{}] = {}\n", &.(N, wrong, view[1000], N - 1, view[N - 1]))
+
+  // Kernel 2: Mandelbrot iteration counts on a WIDTH x HEIGHT grid.
+  let mandel = unsafe clCreateKernel(program, Pointer.fromSlice(b"mandel\x00"), Pointer.fromMutRef(&mut error))
+  check("clCreateKernel mandel", error)
+  let pixels = unsafe clCreateBuffer(context, MEM_WRITE_ONLY, WIDTH * HEIGHT, Pointer.null<u8>(), Pointer.fromMutRef(&mut error))
+  check("clCreateBuffer", error)
+  let w: i32 = 78
+  let h: i32 = 32
+  setArg<?*mut u8>(mandel, 0, &pixels, 8)
+  setArg<i32>(mandel, 1, &w, 4)
+  setArg<i32>(mandel, 2, &h, 4)
+  let grid: [usize; 2] = [WIDTH, HEIGHT]
+  check("clEnqueueNDRangeKernel mandel", unsafe clEnqueueNDRangeKernel(queue, mandel, 2, Pointer.null<usize>(), unsafe Pointer.cast<[usize; 2], usize>(Pointer.fromRef(&grid)), Pointer.null<usize>(), 0, Pointer.null<?*mut u8>(), Pointer.null<?*mut u8>()))
+  let mut counts: [u8; 2496] = [0; 2496]
+  check("clEnqueueReadBuffer", unsafe clEnqueueReadBuffer(queue, pixels, 1, 0, WIDTH * HEIGHT, Pointer.fromMutSlice(&mut counts), 0, Pointer.null<?*mut u8>(), Pointer.null<?*mut u8>()))
+  check("clFinish", unsafe clFinish(queue))
+  let shades = " .:-=+*#%@"
+  let mut y: usize = 0
+  while y < HEIGHT {
+    let mut line = String.make()
+    let mut x: usize = 0
+    while x < WIDTH {
+      let n = counts[y * WIDTH + x]
+      let mut shade: usize = 9
+      if n < 255 { shade = u8.toUsize(n) % 9 }
+      run line.append(String.slice(shades, shade, 1)) |> Effect.provideMut<Allocator>(&mut allocator)
+      x = x + 1
+    }
+    StderrWriter.print("{}\n", &.(line.view()))
+    y = y + 1
+  }
+
+  check("clReleaseMemObject", unsafe clReleaseMemObject(pixels))
+  check("clReleaseMemObject", unsafe clReleaseMemObject(squares))
+  check("clReleaseKernel", unsafe clReleaseKernel(mandel))
+  check("clReleaseKernel", unsafe clReleaseKernel(square))
+  check("clReleaseProgram", unsafe clReleaseProgram(program))
+  check("clReleaseCommandQueue", unsafe clReleaseCommandQueue(queue))
+  check("clReleaseContext", unsafe clReleaseContext(context))
+  return 0
+}

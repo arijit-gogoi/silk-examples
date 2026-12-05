@@ -1,0 +1,26 @@
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.collections.list { List }
+
+// A growable list needs an Allocator service to append.
+pub effect fn main() -> i32
+  ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let mut squares = List<u64>.make()
+  let mut i: u64 = 1
+  while i <= 10 {
+    run List<u64>.append(&mut squares, i * i) |> Effect.provideMut<Allocator>(&mut allocator)
+    i = i + 1
+  }
+  let removed = List<u64>.remove(&mut squares, 0)
+  StderrWriter.print("removed {}, {} left\n", &.(removed, squares.length()))
+  let mut total: u64 = 0
+  let mut j: usize = 0
+  while j < squares.length() {
+    total = total + List<u64>.get(&squares, j)
+    j = j + 1
+  }
+  StderrWriter.print("sum of squares 2..10 = {}\n", &.(total))
+  return 0
+}

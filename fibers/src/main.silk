@@ -1,0 +1,88 @@
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.core.result { Result }
+import silk.concurrency.channel { Channel, Sender }
+import silk.concurrency.fiber { Cancelled, Fiber }
+import silk.concurrency.local_scheduler { LocalScheduler, StalledError }
+import silk.concurrency.scheduler { Scheduler, TaskIdExhaustedError }
+import silk.system.monotonic_clock { MonotonicClock }
+import silk.system.monotonic_clock_native { OsMonotonicClock }
+
+// A producer fiber: sends primes below `limit` into the channel.
+effect fn primes(sender: Sender<i32>, limit: i32) -> i32 {
+  let mut n = 2
+  let mut sent = 0
+  while n < limit {
+    let mut d = 2
+    let mut prime = true
+    while d * d <= n {
+      if n % d == 0 { prime = false }
+      d = d + 1
+    }
+    if prime {
+      match run sender.send(n) {
+        Result.Success {..} => { sent = sent + 1 }
+        Result.Failure {..} => { return sent }
+      }
+      StderrWriter.print("  producer sent {}\n", &.(n))
+    }
+    n = n + 1
+  }
+  drop sender // closes the channel
+  return sent
+}
+
+effect fn slowSquare(x: i64) -> i64 {
+  run Fiber.yieldNow()
+  return x * x
+}
+
+effect fn root() -> i32
+  ! OutOfMemoryError | TaskIdExhaustedError | Cancelled
+  ? &mut Scheduler | &mut MonotonicClock {
+  // Part 1: fork two workers, join both.
+  let a = run Fiber<i64, never>.forkChild(slowSquare(1000))
+  let b = run Fiber<i64, never>.forkChild(slowSquare(2000))
+  let sa = run a.join()
+  let sb = run b.join()
+  StderrWriter.print("forked squares: {} + {} = {}\n", &.(sa, sb, sa + sb))
+
+  // Part 2: producer/consumer over a channel of capacity 2.
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let channel = run Channel<i32>.make(2) |> Effect.provideMut<Allocator>(&mut allocator)
+  let Channel<i32> {sender, receiver} = move channel
+  let producer = run Fiber<i32, never>.forkChild(primes(move sender, 30))
+  let mut total = 0
+  while true {
+    match run receiver.receive() {
+      Option.Some {value} => {
+        StderrWriter.print("consumer got {}\n", &.(value))
+        total = total + value
+      }
+      Option.None => { break }
+    }
+  }
+  let count = run producer.join()
+  StderrWriter.print("{} primes below 30, sum {}\n", &.(count, total))
+  return 0
+}
+
+effect fn program() -> i32
+  ! OutOfMemoryError | TaskIdExhaustedError | Cancelled | StalledError {
+  let mut clock = OsMonotonicClock.make()
+  let mut scheduler = LocalScheduler.make()
+  return run scheduler.execute<i32, OutOfMemoryError | TaskIdExhaustedError | Cancelled>(root())
+    |> Effect.provideMut<MonotonicClock>(&mut clock)
+}
+
+effect fn failed<E>(error: E) -> i32 {
+  drop error
+  StderrWriter.print("scheduler failed\n", &.())
+  return 1
+}
+
+pub fn main() -> i32 {
+  return run Effect.catchAll(program(), failed)
+}

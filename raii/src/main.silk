@@ -1,0 +1,56 @@
+import silk.io.writer_native { StderrWriter }
+import silk.core.ownership { Drop }
+
+// A guard that announces when it is created and destroyed.
+struct Guard {
+  name: string<'static>,
+}
+
+fn guard(name: string<'static>) -> Guard {
+  StderrWriter.print("  open  {}\n", &.(name))
+  return Guard { name: name }
+}
+
+impl Drop for Guard {
+  fn drop(self: &mut Guard) -> () {
+    StderrWriter.print("  close {}\n", &.(self.name))
+    return ()
+  }
+}
+
+// Taking a Guard by value moves ownership in; it is dropped when this returns.
+fn consume(g: Guard) {
+  StderrWriter.print("  consume got {}\n", &.(g.name))
+}
+
+// Borrowing does not move: the caller keeps ownership.
+fn peek(g: &Guard) {
+  StderrWriter.print("  peek at {}\n", &.(g.name))
+}
+
+// Returning moves ownership out to the caller.
+fn makeAndReturn() -> Guard {
+  let g = guard("returned")
+  return move g
+}
+
+pub fn main() -> i32 {
+  StderrWriter.print("scope demo:\n", &.())
+  let outer = guard("outer")
+  if true {
+    let inner = guard("inner")
+    peek(&inner)
+  }
+  StderrWriter.print("move demo:\n", &.())
+  let moved = guard("moved")
+  consume(move moved)
+  StderrWriter.print("after consume\n", &.())
+  StderrWriter.print("return demo:\n", &.())
+  let r = makeAndReturn()
+  peek(&r)
+  StderrWriter.print("explicit drop:\n", &.())
+  drop r
+  StderrWriter.print("end of main\n", &.())
+  peek(&outer)
+  return 0
+}

@@ -1,0 +1,109 @@
+// JSON: parse a tree and read fields, walk an array, typed decode, write structs, error reporting.
+import silk.io.writer { Writer, WriterError }
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.core.result { Result }
+import silk.collections.list { List }
+import silk.json.codec { Serialize }
+import silk.json.output { JsonOptions }
+import silk.json.reflect { JsonReflect }
+import silk.json.scanner { JsonError }
+import silk.json.value { Json, Value }
+import silk.text.string { String }
+
+const DOC: string = "{\"repo\": \"silk-lang/silk\", \"stars\": 1234, \"tags\": [\"lang\", \"compiler\", \"effects\"], \"latest\": {\"version\": \"0.1.0-dev.119\", \"size_mb\": 48.5, \"windows\": true}, \"contributors\": [{\"name\": \"Ada\", \"commits\": 812}, {\"name\": \"Grace\", \"commits\": 455}, {\"name\": \"Linus\", \"commits\": 97}]}"
+
+struct Release {
+  pub version: string<'static>,
+  pub downloads: u64,
+  pub prerelease: bool,
+  pub notes: Option<string<'static>>,
+}
+
+impl Serialize for Release {
+  effect fn serialize(self: &Self, options: &JsonOptions) -> ()
+    ! JsonError | WriterError
+    ? &mut Writer {
+    return run JsonReflect.write(self, options)
+  }
+}
+
+effect fn play() -> ()
+  ! JsonError | OutOfMemoryError | WriterError
+  ? &mut Allocator | &mut Writer {
+  // 1. Tree: read nested fields with Option chains.
+  let doc = run Json.parse(String.utf8Bytes(DOC))
+  let repo = Json.field(&doc, "repo") |> Json.asString |> Option<string>.unwrapOr("?")
+  let stars = Json.field(&doc, "stars") |> Json.asI64 |> Option<i64>.unwrapOr(-1)
+  let version = Json.field(&doc, "latest") |> Json.fieldAt("version") |> Json.asString |> Option<string>.unwrapOr("?")
+  let size = Json.field(&doc, "latest") |> Json.fieldAt("size_mb") |> Json.asF64 |> Option<f64>.unwrapOr(0.0)
+  let missing = Json.field(&doc, "latest") |> Json.fieldAt("nope") |> Json.asString |> Option<string>.unwrapOr("(absent)")
+  StderrWriter.print("repo={} stars={} version={} size={}MB nope={}\n", &.(repo, stars, version, size, missing))
+
+  // 2. Walk an array of objects.
+  let mut total: i64 = 0
+  let mut i: usize = 0
+  let people = Json.field(&doc, "contributors")
+  while true {
+    match people {
+      Option.Some {value: list} => {
+        match Json.item(list, i) {
+          Option.Some {value: person} => {
+            let name = Option<&Value>.some(person) |> Json.fieldAt("name") |> Json.asString |> Option<string>.unwrapOr("?")
+            let commits = Option<&Value>.some(person) |> Json.fieldAt("commits") |> Json.asI64 |> Option<i64>.unwrapOr(0)
+            StderrWriter.print("  contributor {}: {} ({} commits)\n", &.(i, name, commits))
+            total = total + commits
+            i = i + 1
+          }
+          Option.None => { break }
+        }
+      }
+      Option.None => { break }
+    }
+  }
+  StderrWriter.print("  total commits: {}\n", &.(total))
+
+  // 3. Typed: straight into a List<i64>, and decode without memory.
+  let primes = run Json.deserialize<List<i64>>(b"[2, 3, 5, 7, 11, 13]")
+  StderrWriter.print("deserialized {} numbers, last = {}\n", &.(primes.length(), primes.get(primes.length() - 1)))
+  match Json.decode<f64>(b"6.02214076e23") {
+    Result.Success {value} => { StderrWriter.print("decoded f64: {}\n", &.(value)) }
+    Result.Failure {..} => {}
+  }
+
+  // 4. Write: a struct through reflection, compact and indented, then the whole tree back.
+  let release = Release { version: "0.1.0-dev.119", downloads: 4200, prerelease: true, notes: Option<string<'static>>.none() }
+  run Json.serialize(&release, &JsonOptions.compact())
+  run Writer.writeAll(b"\n")
+  run Json.serialize(&release, &JsonOptions.indented(2))
+  run Writer.writeAll(b"\n")
+  run Json.writeWith(&doc, &JsonOptions.indented(2))
+  run Writer.writeAll(b"\n")
+
+  // 5. Strict parsing: each bad document fails with a JsonError.
+  let bad = ["{\"a\": 1,}", "{\"a\": 1, \"a\": 2}", "[1, 2", "{'single': 1}", "[1] extra", "1e999"]
+  let mut b: usize = 0
+  while b < 6 {
+    let result = run Effect.result(Json.parse(String.utf8Bytes(bad[b])))
+    match move result {
+      Result.Success {..} => { StderrWriter.print("  accepted {}\n", &.(bad[b])) }
+      Result.Failure {error} => {
+        match move error {
+          JsonError e => { StderrWriter.print("  rejected {:<20} -> {:?} at byte {:?}\n", &.(bad[b], e.reason, e.offset)) }
+          OutOfMemoryError e => { fail move e }
+        }
+      }
+    }
+    b = b + 1
+  }
+}
+
+pub effect fn main() -> i32
+  ! JsonError | OutOfMemoryError | WriterError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let mut out = StderrWriter.make()
+  run play() |> Effect.provideMut<Allocator>(&mut allocator) |> Effect.provideMut<Writer>(&mut out)
+  return 0
+}

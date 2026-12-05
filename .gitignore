@@ -1,0 +1,5 @@
+/build/
+*.exe
+*.exe.lock
+*.exe.symbols
+*.lib

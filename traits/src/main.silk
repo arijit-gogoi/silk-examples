@@ -1,0 +1,44 @@
+import silk.io.writer_native { StderrWriter }
+import silk.core.ops { Add }
+
+// An interface: any type with an area.
+interface Shape {
+  fn area(self: &Self) -> i32
+}
+
+struct Square { side: i32 }
+struct Rect { w: i32, h: i32 }
+
+impl Shape for Square {
+  fn area(self: &Self) -> i32 { return self.side * self.side }
+}
+
+impl Shape for Rect {
+  fn area(self: &Self) -> i32 { return self.w * self.h }
+}
+
+// Generic function bounded by the interface. Interface methods are called as Shape.area(x).
+fn doubled<T: Shape>(s: &T) -> i32 {
+  return Shape.area(s) * 2
+}
+
+// Operator overloading through Add.
+struct Money { cents: i32 }
+
+fn addMoney(a: Money, b: Money) -> Money {
+  return Money { cents: a.cents + b.cents }
+}
+
+impl Add<Money, Money> for Money {
+  add: Money.addMoney
+}
+
+pub fn main() -> i32 {
+  let sq = Square { side: 4 }
+  let r = Rect { w: 2, h: 5 }
+  StderrWriter.print("square area {}, doubled {}\n", &.(Shape.area(&sq), doubled(&sq)))
+  StderrWriter.print("rect area {}, doubled {}\n", &.(Shape.area(&r), doubled(&r)))
+  let total = Money { cents: 150 } + Money { cents: 275 }
+  StderrWriter.print("total = {} cents\n", &.(total.cents))
+  return 0
+}

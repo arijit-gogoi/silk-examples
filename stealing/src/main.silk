@@ -1,0 +1,93 @@
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.collections.list { List }
+import silk.concurrency.thread_native { NativeThread, SpawnError, JoinHandle }
+import silk.concurrency.work_queue { Steal, Stealer, WorkDeque }
+
+// Result a thief reports back: how many items it took and their sum.
+struct Haul {
+  items: i64,
+  sum: i64,
+}
+
+// Steal until the deque is empty. Retry means another thread won the race.
+fn thief(stealer: Stealer<i64>) -> Haul {
+  let mut items: i64 = 0
+  let mut sum: i64 = 0
+  let mut retries: i64 = 0
+  while true {
+    match stealer.steal() {
+      Steal<i64>.Success { value } => {
+        items = items + 1
+        sum = sum + value
+      }
+      Steal<i64>.Empty => { break }
+      Steal<i64>.Retry => { retries = retries + 1 }
+    }
+  }
+  drop stealer
+  return Haul { items: items, sum: sum }
+}
+
+effect fn program() -> i32
+  ! OutOfMemoryError | SpawnError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let mut owner = run WorkDeque.make<i64>() |> Effect.provideMut<Allocator>(&mut allocator)
+  let mut i: i64 = 1
+  while i <= 100000 {
+    run owner.push(i) |> Effect.provideMut<Allocator>(&mut allocator)
+    i = i + 1
+  }
+
+  // 4 thieves steal from the top while the owner pops from the bottom.
+  let mut handles = List<JoinHandle<Haul>>.make()
+  let mut t = 0
+  while t < 4 {
+    let s = owner.stealer()
+    let h = run NativeThread.spawn(|| -> Haul { return thief(move s) })
+      |> Effect.provideMut<Allocator>(&mut allocator)
+    run List<JoinHandle<Haul>>.append(&mut handles, move h) |> Effect.provideMut<Allocator>(&mut allocator)
+    t = t + 1
+  }
+  let mut ownItems: i64 = 0
+  let mut ownSum: i64 = 0
+  while true {
+    match owner.pop() {
+      Option<i64>.Some { value } => {
+        ownItems = ownItems + 1
+        ownSum = ownSum + value
+      }
+      Option<i64>.None => { break }
+    }
+  }
+  StderrWriter.print("owner popped {} items\n", &.(ownItems))
+  let mut items = ownItems
+  let mut sum = ownSum
+  let mut k = 0
+  while true {
+    match List<JoinHandle<Haul>>.pop(&mut handles) {
+      Option.Some {value} => {
+        let haul = value.join()
+        StderrWriter.print("thief {} stole {} items\n", &.(k, haul.items))
+        items = items + haul.items
+        sum = sum + haul.sum
+        k = k + 1
+      }
+      Option.None => { break }
+    }
+  }
+  StderrWriter.print("total {} items, sum {} (expected 100000, 5000050000)\n", &.(items, sum))
+  return 0
+}
+
+effect fn failed<E>(error: E) -> i32 {
+  drop error
+  StderrWriter.print("failed\n", &.())
+  return 1
+}
+
+pub fn main() -> i32 {
+  return run Effect.catchAll(program(), failed)
+}

@@ -1,0 +1,74 @@
+import silk.core.effect { Effect }
+import silk.concurrency.sync { Arc }
+import silk.io.logger { Logger }
+import silk.io.logger_native { StdoutLogger }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.testing.testing { AssertionError, Testing }
+
+fn fib(n: i32) -> i32 {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+struct Point {
+  x: i32,
+  y: i32,
+}
+
+fn manhattan(p: &Point) -> i32 {
+  let mut ax = p.x
+  if ax < 0 {
+    ax = 0 - ax
+  }
+  let mut ay = p.y
+  if ay < 0 {
+    ay = 0 - ay
+  }
+  return ax + ay
+}
+
+union Shape {
+  Square { side: i32 },
+  Rect { w: i32, h: i32 },
+}
+
+fn area(s: Shape) -> i32 {
+  return match move s {
+    Shape.Square { side } => side * side
+    Shape.Rect { w, h } => w * h
+  }
+}
+
+test effect fn fibWorks() -> ()
+  ! AssertionError<'static> {
+  run Testing.expect(fib(10) == 55, "fib(10) is 55")
+  run Testing.expect(fib(20) == 6765, "fib(20) is 6765")
+}
+
+test effect fn structWorks() -> ()
+  ! AssertionError<'static> {
+  let p = Point { x: -3, y: 4 }
+  run Testing.expect(manhattan(&p) == 7, "manhattan(-3, 4) is 7")
+}
+
+test effect fn unionWorks() -> ()
+  ! AssertionError<'static> {
+  run Testing.expect(area(Shape.Square { side: 5 }) == 25, "square 5 has area 25")
+  run Testing.expect(area(Shape.Rect { w: 2, h: 3 }) == 6, "rect 2x3 has area 6")
+}
+
+test effect fn failsOnPurpose() -> ()
+  ! AssertionError<'static> {
+  run Testing.expect(fib(5) == 6, "fib(5) is 6 (wrong on purpose)")
+}
+
+pub effect fn main() -> ()
+  ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let logger = run Arc<StdoutLogger>.make(StdoutLogger.make())
+    |> Effect.provideMut<Allocator>(&mut allocator)
+
+  run Effect.log("Hello, world!\n", &()) |> Effect.provideAmbient<Logger>(&logger)
+}

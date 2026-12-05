@@ -1,0 +1,50 @@
+import silk.io.writer_native { StderrWriter }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.collections.hash { Hash, Word }
+import silk.collections.hash_map { HashMap }
+
+// Collatz chain length, memoised in a HashMap.
+effect fn steps(map: &mut HashMap<Word, u64>, n: u64, hits: &mut u64) -> u64
+  ! OutOfMemoryError ? &mut Allocator {
+  if n == 1 {
+    return 0
+  }
+  match HashMap<Word, u64>.get(&map, Hash.word(n)) {
+    Option.Some {value} => {
+      hits.* = hits.* + 1
+      return value
+    }
+    Option.None => {}
+  }
+  let mut next = n / 2
+  if n % 2 == 1 {
+    next = 3 * n + 1
+  }
+  let s = 1 + run steps(&mut map, next, &mut hits)
+  let old = run HashMap<Word, u64>.insert(&mut map, Hash.word(n), s)
+  drop old
+  return s
+}
+
+pub effect fn main() -> i32
+  ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let mut map = HashMap<Word, u64>.make(Hash.seed(42))
+  let mut hits: u64 = 0
+  let mut best: u64 = 1
+  let mut bestSteps: u64 = 0
+  let mut n: u64 = 1
+  while n < 100000 {
+    let s = run steps(&mut map, n, &mut hits) |> Effect.provideMut<Allocator>(&mut allocator)
+    if s > bestSteps {
+      best = n
+      bestSteps = s
+    }
+    n = n + 1
+  }
+  StderrWriter.print("longest Collatz chain below 100000: n = {} ({} steps)\n", &.(best, bestSteps))
+  StderrWriter.print("memo entries {}, cache hits {}\n", &.(HashMap<Word, u64>.length(&map), hits))
+  return 0
+}

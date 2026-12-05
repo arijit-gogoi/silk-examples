@@ -1,0 +1,38 @@
+import silk.io.writer_native { StderrWriter }
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+
+// A typed failure value.
+struct DivByZero { numerator: i32 }
+
+// `! DivByZero` says this effect can fail with DivByZero.
+effect fn divide(a: i32, b: i32) -> i32
+  ! DivByZero {
+  if b == 0 {
+    fail DivByZero { numerator: a }
+  }
+  return a / b
+}
+
+effect fn fallback(e: DivByZero) -> i32 {
+  StderrWriter.print("caught: {} / 0, using -1\n", &.(e.numerator))
+  return -1
+}
+
+fn half(x: i32) -> Option<i32> {
+  if x % 2 == 0 {
+    return Option<i32>.some(x / 2)
+  }
+  return Option<i32>.none()
+}
+
+pub fn main() -> i32 {
+  let ok = run Effect.catchAll(divide(84, 2), fallback)
+  StderrWriter.print("84 / 2 = {}\n", &.(ok))
+  let bad = run Effect.catchAll(divide(7, 0), fallback)
+  StderrWriter.print("7 / 0 -> {}\n", &.(bad))
+  let a = half(10) |> Option<i32>.unwrapOr(0)
+  let b = half(7) |> Option<i32>.unwrapOr(0)
+  StderrWriter.print("half(10) = {}, half(7) = {} (none -> 0)\n", &.(a, b))
+  return 0
+}
