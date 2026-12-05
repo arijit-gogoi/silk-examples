@@ -1,0 +1,26 @@
+LIBRARY raylib.dll
+EXPORTS
+  InitWindow
+  CloseWindow
+  WindowShouldClose
+  SetTargetFPS
+  BeginDrawing
+  EndDrawing
+  ClearBackground
+  DrawText
+  DrawCircleV
+  DrawRectangleRec
+  DrawLineEx
+  DrawTriangle
+  DrawRectangleGradientH
+  GetMousePosition
+  TakeScreenshot
+  CheckCollisionPointRec
+  GetCollisionRec
+  Fade
+  ColorToHSV
+  ColorFromHSV
+  GetFontDefault
+  MeasureTextEx
+  SetTraceLogLevel
+

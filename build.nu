@@ -27,6 +27,7 @@ const EXAMPLES = {
   memo: {}
   pool: {}
   raii: {}
+  raylib: {link: ["raylib/lib/raylib.lib"], dlls: ["~/scoop/apps/raylib-mingw/current/lib/raylib.dll"]}
   rpn: {}
   services: {}
   simdbench: {optimization: speed, debug: false}
@@ -61,14 +62,15 @@ def scoop-app [app: string]: nothing -> string {
 }
 
 def settings [name: string]: nothing -> record {
-  {dir: $name, cpu: x86-64, features: [sse2], optimization: none, debug: true, threading: single, link: []}
+  {dir: $name, cpu: x86-64, features: [sse2], optimization: none, debug: true, threading: single, link: [], dlls: []}
   | merge ($EXAMPLES | get $name)
 }
 
 def build-one [name: string, stdlib: string]: nothing -> bool {
   let s = settings $name
   let out = $ROOT | path join build $"($name).exe"
-  if ($s.link | any {|l| $l | str ends-with OpenCL.lib }) { ensure-opencl-lib }
+  for l in $s.link { ensure-import-lib ($ROOT | path join $l) }
+  for d in $s.dlls { cp ($d | path expand) ($ROOT | path join build) }
   let request = $TEMPLATE
     | str replace --all '{{DIR}}' $s.dir
     | str replace --all '{{SRC}}' (silk-path ($ROOT | path join $s.dir src))
@@ -89,11 +91,12 @@ def build-one [name: string, stdlib: string]: nothing -> bool {
   $result.exit_code == 0 and ($out | path exists)
 }
 
-# OpenCL.lib is an import library for C:\Windows\System32\OpenCL.dll, made from OpenCL.def.
-def ensure-opencl-lib []: nothing -> nothing {
-  let lib = $ROOT | path join gpu lib OpenCL.lib
-  if not ($lib | path exists) {
-    ^llvm-dlltool -m i386:x86-64 -d ($ROOT | path join gpu lib OpenCL.def) -l $lib
+# Each .lib in `link` is an import library made from the .def file beside it with llvm-dlltool:
+# gpu/lib/OpenCL.lib for C:\Windows\System32\OpenCL.dll, raylib/lib/raylib.lib for raylib.dll.
+def ensure-import-lib [lib: string]: nothing -> nothing {
+  let def = $lib | str replace --regex '\.lib$' '.def'
+  if not ($lib | path exists) and ($def | path exists) {
+    ^llvm-dlltool -m i386:x86-64 -d $def -l $lib
   }
 }
 

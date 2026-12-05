@@ -1,0 +1,108 @@
+// Test: can Silk pass && return C structs by value? Calls raylib (raylib.dll from scoop's
+// raylib-mingw) with the Win64 cases that matter:
+//   Color (4 bytes) && Vector2 (8 bytes) go in registers, both as arguments && as results;
+//   Rectangle (16), Vector3 (12) && Font (48) go by hidden pointer, both ways.
+// First pure functions with known answers, then a window that draws for 90 frames && saves a
+// screenshot.
+import silk.io.writer_native { StderrWriter }
+import silk.num.i32
+import silk.core.ownership { Copy }
+import silk.mem.pointer { Pointer }
+
+extern "C" struct Vector2 { x: f32, y: f32 }
+impl Copy for Vector2 {}
+extern "C" struct Vector3 { x: f32, y: f32, z: f32 }
+impl Copy for Vector3 {}
+extern "C" struct Color { r: u8, g: u8, b: u8, a: u8 }
+impl Copy for Color {}
+extern "C" struct Rectangle { x: f32, y: f32, width: f32, height: f32 }
+impl Copy for Rectangle {}
+extern "C" struct Texture { id: u32, width: i32, height: i32, mipmaps: i32, format: i32 }
+impl Copy for Texture {}
+extern "C" struct Font { baseSize: i32, glyphCount: i32, glyphPadding: i32, texture: Texture, recs: ?*mut u8, glyphs: ?*mut u8 }
+impl Copy for Font {}
+
+unsafe extern "C" fn InitWindow(width: i32, height: i32, title: ?[*]const u8) -> ()
+unsafe extern "C" fn CloseWindow() -> ()
+unsafe extern "C" fn WindowShouldClose() -> u8
+unsafe extern "C" fn SetTargetFPS(fps: i32) -> ()
+unsafe extern "C" fn BeginDrawing() -> ()
+unsafe extern "C" fn EndDrawing() -> ()
+unsafe extern "C" fn ClearBackground(color: Color) -> ()
+unsafe extern "C" fn DrawText(text: ?[*]const u8, x: i32, y: i32, size: i32, color: Color) -> ()
+unsafe extern "C" fn DrawCircleV(center: Vector2, radius: f32, color: Color) -> ()
+unsafe extern "C" fn DrawRectangleRec(rec: Rectangle, color: Color) -> ()
+unsafe extern "C" fn DrawLineEx(start: Vector2, end: Vector2, thick: f32, color: Color) -> ()
+unsafe extern "C" fn DrawTriangle(a: Vector2, b: Vector2, c: Vector2, color: Color) -> ()
+unsafe extern "C" fn DrawRectangleGradientH(x: i32, y: i32, width: i32, height: i32, left: Color, right: Color) -> ()
+unsafe extern "C" fn GetMousePosition() -> Vector2
+unsafe extern "C" fn TakeScreenshot(file: ?[*]const u8) -> ()
+unsafe extern "C" fn CheckCollisionPointRec(point: Vector2, rec: Rectangle) -> u8  // C bool: one byte
+unsafe extern "C" fn GetCollisionRec(a: Rectangle, b: Rectangle) -> Rectangle
+unsafe extern "C" fn Fade(color: Color, alpha: f32) -> Color
+unsafe extern "C" fn ColorToHSV(color: Color) -> Vector3
+unsafe extern "C" fn ColorFromHSV(hue: f32, saturation: f32, value: f32) -> Color
+unsafe extern "C" fn GetFontDefault() -> Font
+unsafe extern "C" fn MeasureTextEx(font: Font, text: ?[*]const u8, size: f32, spacing: f32) -> Vector2
+unsafe extern "C" fn SetTraceLogLevel(level: i32) -> ()
+
+fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color { return Color { r: r, g: g, b: b, a: a } }
+fn v2(x: f32, y: f32) -> Vector2 { return Vector2 { x: x, y: y } }
+
+fn verdict(ok: bool) -> string<'static> {
+  if ok { return "ok" }
+  return "WRONG"
+}
+
+pub fn main() -> i32 {
+  unsafe SetTraceLogLevel(5) // LOG_ERROR: keep raylib's INFO lines out of the output
+
+  // Pure functions, no window needed.
+  let a = Rectangle { x: 0.0, y: 0.0, width: 100.0, height: 50.0 }
+  let b = Rectangle { x: 60.0, y: 20.0, width: 100.0, height: 100.0 }
+  let hit = unsafe GetCollisionRec(a, b)
+  StderrWriter.print("GetCollisionRec(16B, 16B) -> 16B: {} {} {} {} (want 60 20 40 30) {}\n",
+    &.(hit.x, hit.y, hit.width, hit.height, verdict(hit.x == 60.0 && hit.y == 20.0 && hit.width == 40.0 && hit.height == 30.0)))
+  let inside = unsafe CheckCollisionPointRec(v2(10.0, 10.0), a) != 0
+  let outside = unsafe CheckCollisionPointRec(v2(150.0, 10.0), a) != 0
+  StderrWriter.print("CheckCollisionPointRec(8B, 16B) -> bool: {} {} (want true false) {}\n", &.(inside, outside, verdict(inside && !outside)))
+  let faded = unsafe Fade(rgba(10, 20, 30, 255), 0.5)
+  StderrWriter.print("Fade(4B, f32) -> 4B: {} {} {} {} (want 10 20 30 127) {}\n",
+    &.(faded.r, faded.g, faded.b, faded.a, verdict(faded.r == 10 && faded.g == 20 && faded.b == 30 && faded.a == 127)))
+  let hsv = unsafe ColorToHSV(rgba(0, 255, 0, 255))
+  StderrWriter.print("ColorToHSV(4B) -> 12B: {} {} {} (want 120 1 1) {}\n", &.(hsv.x, hsv.y, hsv.z, verdict(hsv.x == 120.0 && hsv.y == 1.0 && hsv.z == 1.0)))
+  let blue = unsafe ColorFromHSV(240.0, 1.0, 1.0)
+  StderrWriter.print("ColorFromHSV(f32 x3) -> 4B: {} {} {} {} (want 0 0 255 255) {}\n",
+    &.(blue.r, blue.g, blue.b, blue.a, verdict(blue.r == 0 && blue.g == 0 && blue.b == 255 && blue.a == 255)))
+
+  unsafe InitWindow(640, 360, Pointer.fromSlice(b"silk + raylib\x00"))
+  unsafe SetTargetFPS(60)
+
+  // Font is 48 bytes: returned through a hidden pointer, passed as a pointer to a copy.
+  let font = unsafe GetFontDefault()
+  let size = unsafe MeasureTextEx(font, Pointer.fromSlice(b"Silk\x00"), 20.0, 2.0)
+  StderrWriter.print("GetFontDefault() -> 48B: baseSize {}, glyphs {}, texture {}x{}\n",
+    &.(font.baseSize, font.glyphCount, font.texture.width, font.texture.height))
+  StderrWriter.print("MeasureTextEx(48B, ...) -> 8B: {} x {} {}\n", &.(size.x, size.y, verdict(size.x > 0.0 && size.y == 20.0)))
+
+  let mut frame: i32 = 0
+  while frame < 90 && unsafe WindowShouldClose() == 0 {
+    let t = i32.toF32(frame)
+    let mouse = unsafe GetMousePosition()
+    unsafe BeginDrawing()
+    unsafe ClearBackground(rgba(24, 24, 32, 255))
+    unsafe DrawRectangleGradientH(0, 300, 640, 60, rgba(230, 41, 55, 255), rgba(0, 121, 241, 255))
+    unsafe DrawRectangleRec(Rectangle { x: 40.0 + t * 2.0, y: 60.0, width: 120.0, height: 80.0 }, rgba(253, 249, 0, 255))
+    unsafe DrawCircleV(v2(420.0, 140.0), 60.0, unsafe Fade(rgba(0, 228, 48, 255), 0.8))
+    unsafe DrawTriangle(v2(300.0, 60.0), v2(260.0, 200.0), v2(340.0, 200.0), unsafe ColorFromHSV(t * 4.0, 0.8, 1.0))
+    unsafe DrawLineEx(v2(20.0, 240.0), v2(620.0, 240.0), 4.0, rgba(255, 255, 255, 255))
+    unsafe DrawCircleV(mouse, 6.0, rgba(255, 255, 255, 255))
+    unsafe DrawText(Pointer.fromSlice(b"structs by value: Color, Vector2, Rectangle\x00"), 20, 260, 20, rgba(255, 255, 255, 255))
+    unsafe EndDrawing()
+    if frame == 60 { unsafe TakeScreenshot(Pointer.fromSlice(b"raylib.png\x00")) }
+    frame = frame + 1
+  }
+  StderrWriter.print("drew {} frames, mouse at the end {} {}\n", &.(frame, (unsafe GetMousePosition()).x, (unsafe GetMousePosition()).y))
+  unsafe CloseWindow()
+  return 0
+}
