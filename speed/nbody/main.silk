@@ -1,0 +1,107 @@
+// N-body simulation of the Jovian planets (the Benchmarks Game algorithm): f64 arithmetic,
+// sqrt and struct fields in a fixed array. Prints the energy before and after STEPS steps.
+import silk.core.ownership { Copy }
+import silk.io.writer_native { StderrWriter }
+import silk.num.f64
+
+const STEPS: u32 = 5000000
+const PI: f64 = 3.141592653589793
+const SOLAR_MASS: f64 = 4.0 * PI * PI
+const DAYS_PER_YEAR: f64 = 365.24
+
+struct Body { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64 }
+impl Copy for Body {}
+
+fn body(x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64) -> Body {
+  return Body { x: x, y: y, z: z, vx: vx * DAYS_PER_YEAR, vy: vy * DAYS_PER_YEAR, vz: vz * DAYS_PER_YEAR, mass: mass * SOLAR_MASS }
+}
+
+fn planets() -> [Body; 5] {
+  return [
+    body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
+    body(4.84143144246472090e+00, -1.16032004402742839e+00, -1.03622044471123109e-01, 1.66007664274403694e-03, 7.69901118419740425e-03, -6.90460016972063023e-05, 9.54791938424326609e-04),
+    body(8.34336671824457987e+00, 4.12479856412430479e+00, -4.03523417114321381e-01, -2.76742510726862411e-03, 4.99852801234917238e-03, 2.30417297573763929e-05, 2.85885980666130812e-04),
+    body(1.28943695621391310e+01, -1.51111514016986312e+01, -2.23307578892655734e-01, 2.96460137564761618e-03, 2.37847173959480950e-03, -2.96589568540237556e-05, 4.36624404335156298e-05),
+    body(1.53796971148509165e+01, -2.59193146099879641e+01, 1.79258772950371181e-01, 2.68067772490389322e-03, 1.62824170038242295e-03, -9.51592254519715870e-05, 5.15138902046611451e-05),
+  ]
+}
+
+fn offsetMomentum(bodies: &mut [Body; 5]) -> () {
+  let mut px: f64 = 0.0
+  let mut py: f64 = 0.0
+  let mut pz: f64 = 0.0
+  let mut i: usize = 0
+  while i < 5 {
+    px = px + bodies[i].vx * bodies[i].mass
+    py = py + bodies[i].vy * bodies[i].mass
+    pz = pz + bodies[i].vz * bodies[i].mass
+    i = i + 1
+  }
+  bodies[0].vx = 0.0 - px / SOLAR_MASS
+  bodies[0].vy = 0.0 - py / SOLAR_MASS
+  bodies[0].vz = 0.0 - pz / SOLAR_MASS
+}
+
+fn energy(bodies: &[Body; 5]) -> f64 {
+  let mut e: f64 = 0.0
+  let mut i: usize = 0
+  while i < 5 {
+    let b = bodies[i]
+    e = e + 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)
+    let mut j = i + 1
+    while j < 5 {
+      let c = bodies[j]
+      let dx = b.x - c.x
+      let dy = b.y - c.y
+      let dz = b.z - c.z
+      e = e - b.mass * c.mass / f64.sqrt(dx * dx + dy * dy + dz * dz)
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return e
+}
+
+fn advance(bodies: &mut [Body; 5], dt: f64) -> () {
+  let mut i: usize = 0
+  while i < 5 {
+    let mut j = i + 1
+    while j < 5 {
+      let dx = bodies[i].x - bodies[j].x
+      let dy = bodies[i].y - bodies[j].y
+      let dz = bodies[i].z - bodies[j].z
+      let d2 = dx * dx + dy * dy + dz * dz
+      let mag = dt / (d2 * f64.sqrt(d2))
+      let mi = bodies[i].mass * mag
+      let mj = bodies[j].mass * mag
+      bodies[i].vx = bodies[i].vx - dx * mj
+      bodies[i].vy = bodies[i].vy - dy * mj
+      bodies[i].vz = bodies[i].vz - dz * mj
+      bodies[j].vx = bodies[j].vx + dx * mi
+      bodies[j].vy = bodies[j].vy + dy * mi
+      bodies[j].vz = bodies[j].vz + dz * mi
+      j = j + 1
+    }
+    i = i + 1
+  }
+  let mut k: usize = 0
+  while k < 5 {
+    bodies[k].x = bodies[k].x + dt * bodies[k].vx
+    bodies[k].y = bodies[k].y + dt * bodies[k].vy
+    bodies[k].z = bodies[k].z + dt * bodies[k].vz
+    k = k + 1
+  }
+}
+
+pub fn main() -> i32 {
+  let mut bodies = planets()
+  offsetMomentum(&mut bodies)
+  StderrWriter.print("{:.9}\n", &.(energy(&bodies)))
+  let mut step: u32 = 0
+  while step < STEPS {
+    advance(&mut bodies, 0.01)
+    step = step + 1
+  }
+  StderrWriter.print("{:.9}\n", &.(energy(&bodies)))
+  return 0
+}

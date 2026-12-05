@@ -1,0 +1,12 @@
+// Recursive Fibonacci: function call overhead and integer adds.
+import silk.io.writer_native { StderrWriter }
+
+fn fib(n: u64) -> u64 {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+pub fn main() -> i32 {
+  StderrWriter.print("{}\n", &.(fib(38)))
+  return 0
+}

@@ -1,0 +1,7 @@
+// Prints one line: process start-up cost and executable size.
+import silk.io.writer_native { StderrWriter }
+
+pub fn main() -> i32 {
+  StderrWriter.print("hello\n", &.())
+  return 0
+}

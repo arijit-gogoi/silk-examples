@@ -1,0 +1,38 @@
+// Sieve of Eratosthenes over 50 million bytes: indexed loads and stores, so the cost of
+// bounds checks shows here. Prints how many primes are below LIMIT.
+import silk.core.effect { Effect }
+import silk.collections.list { List }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.io.writer_native { StderrWriter }
+
+const LIMIT: usize = 50000000
+
+fn sieve(composite: &mut [u8]) -> u64 {
+  let mut count: u64 = 0
+  let mut i: usize = 2
+  while i < composite.length {
+    if composite[i] == 0 {
+      count = count + 1
+      let mut j = i * i
+      while j < composite.length {
+        composite[j] = 1
+        j = j + i
+      }
+    }
+    i = i + 1
+  }
+  return count
+}
+
+effect fn work() -> u64 ! OutOfMemoryError ? &mut Allocator {
+  let mut composite = List<u8>.make()
+  run composite.appendRepeated(0, LIMIT)
+  return sieve(composite.asMutSlice())
+}
+
+pub effect fn main() -> i32 ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let count = run work() |> Effect.provideMut<Allocator>(&mut allocator)
+  StderrWriter.print("{}\n", &.(count))
+  return 0
+}
