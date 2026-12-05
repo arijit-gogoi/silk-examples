@@ -1,0 +1,47 @@
+// The hashmap benchmark, but the map is made with room for COUNT entries, so the inserts never
+// grow or rehash it. Otherwise the same as hashmap/: COUNT inserts, then 2 * COUNT lookups, half
+// hits and half misses, with Silk's splitmix64 hash. Prints the sum of the values found and the
+// map length.
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.collections.hash { Hash, Word }
+import silk.collections.hash_map { HashMap }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.io.writer_native { StderrWriter }
+import silk.num.u64
+
+const COUNT: u64 = 1000000
+
+// 64-bit LCG; the key is the top 40 bits, so a few keys repeat and overwrite.
+fn next(x: u64) -> u64 {
+  return u64.wrappingAdd(u64.wrappingMultiply(x, 6364136223846793005), 1442695040888963407)
+}
+
+fn key(x: u64) -> Word { return Hash.word(u64.shiftRight(x, 24)) }
+
+effect fn work() -> u64 ! OutOfMemoryError ? &mut Allocator {
+  let mut map = run HashMap<Word, u64>.makeWithCapacity(Hash.seed(17), u64.toUsize(COUNT))
+  let mut x: u64 = 1
+  let mut i: u64 = 0
+  while i < COUNT {
+    x = next(x)
+    drop run HashMap<Word, u64>.insert(&mut map, key(x), i)
+    i = i + 1
+  }
+  let mut sum: u64 = 0
+  x = 1
+  i = 0
+  while i < 2 * COUNT {
+    x = next(x)
+    sum = sum + (HashMap<Word, u64>.get(&map, key(x)) |> Option<u64>.unwrapOr(0))
+    i = i + 1
+  }
+  StderrWriter.print("{} {}\n", &.(sum, HashMap<Word, u64>.length(&map)))
+  return sum
+}
+
+pub effect fn main() -> i32 ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  drop run work() |> Effect.provideMut<Allocator>(&mut allocator)
+  return 0
+}

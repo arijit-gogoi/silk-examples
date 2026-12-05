@@ -1,0 +1,78 @@
+// The sort benchmark with a hand-written sort in place of List.sort: an LSD radix sort, four
+// passes of 8 bits between the List and one scratch buffer. Radix sort is stable and the values
+// are plain u32, so the result and the printed hash are the same as sort/. Index and counter
+// arithmetic uses wrapping operations, so the hot loops have no overflow checks (bounds checks
+// stay).
+import silk.core.effect { Effect }
+import silk.collections.list { List }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.io.writer_native { StderrWriter }
+import silk.num.u32
+import silk.num.u64
+import silk.num.usize
+
+const COUNT: usize = 3000000
+
+// One pass: stable counting sort of `from` into `into` by the byte at `shift`.
+fn pass(from: &[u32], into: &mut [u32], shift: u32) -> () {
+  let mut offsets: [usize; 256] = [0; 256]
+  let mut i: usize = 0
+  while i < from.length {
+    let digit = u32.toUsize(u32.shiftRight(from[i], shift) & 255)
+    offsets[digit] = usize.wrappingAdd(offsets[digit], 1)
+    i = usize.wrappingAdd(i, 1)
+  }
+  let mut sum: usize = 0
+  let mut d: usize = 0
+  while d < 256 {
+    let n = offsets[d]
+    offsets[d] = sum
+    sum = usize.wrappingAdd(sum, n)
+    d = usize.wrappingAdd(d, 1)
+  }
+  i = 0
+  while i < from.length {
+    let value = from[i]
+    let digit = u32.toUsize(u32.shiftRight(value, shift) & 255)
+    into[offsets[digit]] = value
+    offsets[digit] = usize.wrappingAdd(offsets[digit], 1)
+    i = usize.wrappingAdd(i, 1)
+  }
+}
+
+effect fn radixSort(values: &mut List<u32>) -> () ! OutOfMemoryError ? &mut Allocator {
+  let mut scratch = List<u32>.make()
+  run scratch.appendRepeated(0, values.length())
+  pass(values.asSlice(), scratch.asMutSlice(), 0)
+  pass(scratch.asSlice(), values.asMutSlice(), 8)
+  pass(values.asSlice(), scratch.asMutSlice(), 16)
+  pass(scratch.asSlice(), values.asMutSlice(), 24)
+}
+
+effect fn work() -> u64 ! OutOfMemoryError ? &mut Allocator {
+  let mut values = List<u32>.make()
+  run values.reserve(COUNT)
+  let mut x: u32 = 1
+  let mut i: usize = 0
+  while i < COUNT {
+    x = u32.wrappingAdd(u32.wrappingMultiply(x, 1664525), 1013904223)
+    run values.append(x)
+    i = i + 1
+  }
+  run radixSort(&mut values)
+  let sorted = values.asSlice()
+  let mut hash: u64 = 0
+  i = 0
+  while i < sorted.length {
+    hash = u64.wrappingAdd(u64.wrappingMultiply(hash, 31), u32.toU64(sorted[i]))
+    i = i + 1
+  }
+  return hash
+}
+
+pub effect fn main() -> i32 ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let hash = run work() |> Effect.provideMut<Allocator>(&mut allocator)
+  StderrWriter.print("{}\n", &.(hash))
+  return 0
+}

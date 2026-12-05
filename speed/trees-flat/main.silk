@@ -1,0 +1,74 @@
+// The binary trees benchmark with flat data instead of Box: every node of a tree lives in one
+// List and children are u32 indexes into it, as in the Rust version of trees-arena. The List is
+// cleared and reused for the next tree, so after the first tree nothing is allocated and nothing
+// is freed node by node. Prints the sum of the node counts of every tree built.
+import silk.core.effect { Effect }
+import silk.core.ownership { Copy }
+import silk.collections.list { List }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.io.writer_native { StderrWriter }
+import silk.num.u32
+import silk.num.usize
+
+const MIN_DEPTH: u32 = 4
+const MAX_DEPTH: u32 = 15
+const NONE: u32 = 4294967295
+
+struct Node { left: u32, right: u32 }
+
+impl Copy for Node {}
+
+effect fn build(nodes: &mut List<Node>, depth: u32) -> u32 ! OutOfMemoryError ? &mut Allocator {
+  if depth == 0 {
+    run nodes.append(Node { left: NONE, right: NONE })
+  } else {
+    let left = run build(&mut nodes, depth - 1)
+    let right = run build(&mut nodes, depth - 1)
+    run nodes.append(Node { left: left, right: right })
+  }
+  return usize.toU32(nodes.length() - 1)
+}
+
+fn count(nodes: &[Node], index: u32) -> u64 {
+  let node = nodes[u32.toUsize(index)]
+  if node.left == NONE {
+    return 1
+  }
+  return 1 + count(nodes, node.left) + count(nodes, node.right)
+}
+
+effect fn tree(nodes: &mut List<Node>, depth: u32) -> u64 ! OutOfMemoryError ? &mut Allocator {
+  nodes.clear()
+  let root = run build(&mut nodes, depth)
+  return count(nodes.asSlice(), root)
+}
+
+effect fn work() -> u64 ! OutOfMemoryError ? &mut Allocator {
+  let mut nodes = List<Node>.make()
+  let mut total = run tree(&mut nodes, MAX_DEPTH + 1)
+  let mut longNodes = List<Node>.make()
+  let longRoot = run build(&mut longNodes, MAX_DEPTH)
+  let mut depth = MIN_DEPTH
+  while depth <= MAX_DEPTH {
+    let mut iterations: u32 = 1
+    let mut k: u32 = 0
+    while k < MAX_DEPTH - depth + MIN_DEPTH {
+      iterations = iterations * 2
+      k = k + 1
+    }
+    let mut i: u32 = 0
+    while i < iterations {
+      total = total + run tree(&mut nodes, depth)
+      i = i + 1
+    }
+    depth = depth + 2
+  }
+  return total + count(longNodes.asSlice(), longRoot)
+}
+
+pub effect fn main() -> i32 ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let total = run work() |> Effect.provideMut<Allocator>(&mut allocator)
+  StderrWriter.print("{}\n", &.(total))
+  return 0
+}
