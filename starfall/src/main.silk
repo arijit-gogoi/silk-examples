@@ -1,0 +1,392 @@
+// Starfall: a small raylib game. Catch falling stars with the paddle, dodge the red rocks.
+// Left/Right or A/D move, P pauses, SPACE starts. 3 lives; the sky speeds up over time.
+// Until SPACE is pressed the game plays itself (attract mode).
+import silk.io.writer_native { StderrWriter }
+import silk.core.ownership { Copy }
+import silk.mem.pointer { Pointer }
+import silk.num.i32
+import silk.num.f32
+import silk.num.f64
+
+extern "C" struct Vector2 { x: f32, y: f32 }
+impl Copy for Vector2 {}
+extern "C" struct Color { r: u8, g: u8, b: u8, a: u8 }
+impl Copy for Color {}
+extern "C" struct Rectangle { x: f32, y: f32, width: f32, height: f32 }
+impl Copy for Rectangle {}
+
+unsafe extern "C" fn InitWindow(width: i32, height: i32, title: ?[*]const u8) -> ()
+unsafe extern "C" fn CloseWindow() -> ()
+unsafe extern "C" fn WindowShouldClose() -> u8
+unsafe extern "C" fn SetTargetFPS(fps: i32) -> ()
+unsafe extern "C" fn SetTraceLogLevel(level: i32) -> ()
+unsafe extern "C" fn GetFrameTime() -> f32
+unsafe extern "C" fn GetTime() -> f64
+unsafe extern "C" fn GetRandomValue(min: i32, max: i32) -> i32
+unsafe extern "C" fn IsKeyDown(key: i32) -> u8
+unsafe extern "C" fn IsKeyPressed(key: i32) -> u8
+unsafe extern "C" fn BeginDrawing() -> ()
+unsafe extern "C" fn EndDrawing() -> ()
+unsafe extern "C" fn ClearBackground(color: Color) -> ()
+unsafe extern "C" fn DrawText(text: ?[*]const u8, x: i32, y: i32, size: i32, color: Color) -> ()
+unsafe extern "C" fn MeasureText(text: ?[*]const u8, size: i32) -> i32
+unsafe extern "C" fn DrawCircleV(center: Vector2, radius: f32, color: Color) -> ()
+unsafe extern "C" fn DrawPoly(center: Vector2, sides: i32, radius: f32, rotation: f32, color: Color) -> ()
+unsafe extern "C" fn DrawRectangleRounded(rec: Rectangle, roundness: f32, segments: i32, color: Color) -> ()
+unsafe extern "C" fn DrawRectangle(x: i32, y: i32, width: i32, height: i32, color: Color) -> ()
+unsafe extern "C" fn CheckCollisionCircleRec(center: Vector2, radius: f32, rec: Rectangle) -> u8
+unsafe extern "C" fn Fade(color: Color, alpha: f32) -> Color
+
+const W: i32 = 800
+const H: i32 = 450
+const KEY_RIGHT: i32 = 262
+const KEY_LEFT: i32 = 263
+const KEY_A: i32 = 65
+const KEY_D: i32 = 68
+const KEY_P: i32 = 80
+const KEY_SPACE: i32 = 32
+
+const OBJECTS: usize = 32
+const PARTICLES: usize = 96
+const SKY: usize = 80
+const PADDLE_Y: f32 = 410.0
+const PADDLE_W: f32 = 96.0
+const PADDLE_SPEED: f32 = 460.0
+const STAR: u8 = 0
+const ROCK: u8 = 1
+
+const ATTRACT: u8 = 0
+const PLAYING: u8 = 1
+const PAUSED: u8 = 2
+const OVER: u8 = 3
+
+struct Game {
+  mode: u8,
+  paddleX: f32,
+  score: i32,
+  best: i32,
+  combo: i32,
+  lives: i32,
+  elapsed: f32,
+  spawnIn: f32,
+  hurt: f32,
+  // Falling objects: stars and rocks.
+  live: [bool; 32],
+  kind: [u8; 32],
+  ox: [f32; 32],
+  oy: [f32; 32],
+  speed: [f32; 32],
+  spin: [f32; 32],
+  // Sparks from caught stars.
+  pLife: [f32; 96],
+  px: [f32; 96],
+  py: [f32; 96],
+  vx: [f32; 96],
+  vy: [f32; 96],
+  // Background stars.
+  sx: [f32; 80],
+  sy: [f32; 80],
+  sz: [f32; 80],
+}
+
+fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color { return Color { r: r, g: g, b: b, a: a } }
+fn v2(x: f32, y: f32) -> Vector2 { return Vector2 { x: x, y: y } }
+fn smaller(a: i32, b: i32) -> i32 { return if a < b { a } else { b } }
+fn key(code: i32) -> bool { return unsafe IsKeyDown(code) != 0 }
+fn pressed(code: i32) -> bool { return unsafe IsKeyPressed(code) != 0 }
+fn random(min: i32, max: i32) -> f32 { return i32.toF32(unsafe GetRandomValue(min, max)) }
+fn paddle(game: &Game) -> Rectangle { return Rectangle { x: game.paddleX, y: PADDLE_Y, width: PADDLE_W, height: 14.0 } }
+
+fn newGame() -> Game {
+  let mut game = Game {
+    mode: ATTRACT, paddleX: 352.0, score: 0, best: 0, combo: 0, lives: 3, elapsed: 0.0, spawnIn: 1.0, hurt: 0.0,
+    live: [false; 32], kind: [0; 32], ox: [0.0; 32], oy: [0.0; 32], speed: [0.0; 32], spin: [0.0; 32],
+    pLife: [0.0; 96], px: [0.0; 96], py: [0.0; 96], vx: [0.0; 96], vy: [0.0; 96],
+    sx: [0.0; 80], sy: [0.0; 80], sz: [0.0; 80],
+  }
+  let mut i: usize = 0
+  while i < SKY {
+    game.sx[i] = random(0, W)
+    game.sy[i] = random(0, H)
+    game.sz[i] = random(1, 3)
+    i = i + 1
+  }
+  return move game
+}
+
+fn restart(game: &mut Game, mode: u8) -> () {
+  game.mode = mode
+  game.score = 0
+  game.combo = 0
+  game.lives = 3
+  game.elapsed = 0.0
+  game.spawnIn = 1.0
+  game.hurt = 0.0
+  let mut i: usize = 0
+  while i < OBJECTS {
+    game.live[i] = false
+    i = i + 1
+  }
+}
+
+fn spawn(game: &mut Game) -> () {
+  let mut i: usize = 0
+  while i < OBJECTS {
+    if !game.live[i] {
+      game.live[i] = true
+      // One in three is a rock, more often as time goes on.
+      let rockChance = f32.min(55.0, 30.0 + game.elapsed * 0.4)
+      game.kind[i] = if random(0, 99) < rockChance { ROCK } else { STAR }
+      game.ox[i] = random(20, W - 20)
+      game.oy[i] = -20.0
+      game.speed[i] = random(140, 220) + game.elapsed * 3.0
+      game.spin[i] = random(0, 359)
+      return
+    }
+    i = i + 1
+  }
+}
+
+fn burst(game: &mut Game, x: f32, y: f32) -> () {
+  let mut made: i32 = 0
+  let mut i: usize = 0
+  while i < PARTICLES && made < 14 {
+    if game.pLife[i] <= 0.0 {
+      game.pLife[i] = 0.6
+      game.px[i] = x
+      game.py[i] = y
+      game.vx[i] = random(-180, 180)
+      game.vy[i] = random(-260, -60)
+      made = made + 1
+    }
+    i = i + 1
+  }
+}
+
+// Attract mode: chase the lowest star, step away from a rock that is about to land on the paddle.
+fn autopilot(game: &Game) -> f32 {
+  let centre = game.paddleX + PADDLE_W / 2.0
+  let mut target = centre
+  let mut lowest: f32 = -100.0
+  let mut i: usize = 0
+  while i < OBJECTS {
+    if game.live[i] && game.kind[i] == STAR && game.oy[i] > lowest && game.oy[i] < PADDLE_Y {
+      lowest = game.oy[i]
+      target = game.ox[i]
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < OBJECTS {
+    if game.live[i] && game.kind[i] == ROCK && game.oy[i] > 280.0 && game.oy[i] < PADDLE_Y && f32.abs(game.ox[i] - centre) < PADDLE_W {
+      target = if game.ox[i] > centre { game.ox[i] - PADDLE_W * 1.5 } else { game.ox[i] + PADDLE_W * 1.5 }
+    }
+    i = i + 1
+  }
+  if target > centre + 8.0 { return 1.0 }
+  if target < centre - 8.0 { return -1.0 }
+  return 0.0
+}
+
+fn update(game: &mut Game, dt: f32) -> () {
+  if game.mode == ATTRACT && pressed(KEY_SPACE) { restart(&mut game, PLAYING) }
+  else if game.mode == OVER && pressed(KEY_SPACE) { restart(&mut game, PLAYING) }
+  else if game.mode == PLAYING && pressed(KEY_P) { game.mode = PAUSED }
+  else if game.mode == PAUSED && (pressed(KEY_P) || pressed(KEY_SPACE)) { game.mode = PLAYING }
+
+  // The sky drifts in every mode.
+  let mut i: usize = 0
+  while i < SKY {
+    game.sy[i] = game.sy[i] + game.sz[i] * 12.0 * dt
+    if game.sy[i] > i32.toF32(H) { game.sy[i] = 0.0 }
+    i = i + 1
+  }
+  if game.mode == PAUSED || game.mode == OVER { return }
+
+  game.elapsed = game.elapsed + dt
+  game.hurt = f32.max(0.0, game.hurt - dt)
+
+  let mut direction: f32 = 0.0
+  if game.mode == ATTRACT { direction = autopilot(&game.*) }
+  else {
+    if key(KEY_LEFT) || key(KEY_A) { direction = direction - 1.0 }
+    if key(KEY_RIGHT) || key(KEY_D) { direction = direction + 1.0 }
+  }
+  game.paddleX = f32.min(i32.toF32(W) - PADDLE_W, f32.max(0.0, game.paddleX + direction * PADDLE_SPEED * dt))
+
+  game.spawnIn = game.spawnIn - dt
+  if game.spawnIn <= 0.0 {
+    spawn(&mut game)
+    game.spawnIn = f32.max(0.22, 0.8 - game.elapsed * 0.008)
+  }
+
+  let body = paddle(&game.*)
+  i = 0
+  while i < OBJECTS {
+    if game.live[i] {
+      game.oy[i] = game.oy[i] + game.speed[i] * dt
+      game.spin[i] = game.spin[i] + 120.0 * dt
+      let radius: f32 = if game.kind[i] == STAR { 11.0 } else { 15.0 }
+      if unsafe CheckCollisionCircleRec(v2(game.ox[i], game.oy[i]), radius, body) != 0 {
+        game.live[i] = false
+        if game.kind[i] == STAR {
+          game.combo = game.combo + 1
+          game.score = game.score + 10 * smaller(game.combo, 5)
+          let x = game.ox[i]
+          let y = game.oy[i]
+          burst(&mut game, x, y)
+        } else {
+          game.combo = 0
+          game.hurt = 0.4
+          if game.mode == PLAYING { game.lives = game.lives - 1 }
+        }
+      } else if game.oy[i] > i32.toF32(H) + 20.0 {
+        game.live[i] = false
+        if game.kind[i] == STAR { game.combo = 0 }
+      }
+    }
+    i = i + 1
+  }
+
+  i = 0
+  while i < PARTICLES {
+    if game.pLife[i] > 0.0 {
+      game.pLife[i] = game.pLife[i] - dt
+      game.vy[i] = game.vy[i] + 600.0 * dt
+      game.px[i] = game.px[i] + game.vx[i] * dt
+      game.py[i] = game.py[i] + game.vy[i] * dt
+    }
+    i = i + 1
+  }
+
+  if game.mode == PLAYING {
+    if game.score > game.best { game.best = game.score }
+    if game.lives <= 0 {
+      game.mode = OVER
+      game.hurt = 0.0
+    }
+  }
+  // Attract mode never ends: it restarts itself when it loses.
+  if game.mode == ATTRACT && game.elapsed > 60.0 { restart(&mut game, ATTRACT) }
+}
+
+// Text drawing without printf: digits go into a NUL-terminated buffer.
+fn digitsOf(value: i32) -> [u8; 12] {
+  let mut digits: [u8; 12] = [0; 12]
+  let mut text: [u8; 12] = [0; 12]
+  let mut n = value
+  let mut count: usize = 0
+  if n == 0 {
+    digits[0] = 48
+    count = 1
+  }
+  while n > 0 {
+    digits[count] = i32.toU8(48 + n % 10)
+    n = n / 10
+    count = count + 1
+  }
+  let mut i: usize = 0
+  while i < count {
+    text[i] = digits[count - 1 - i]
+    i = i + 1
+  }
+  return text
+}
+
+fn drawNumber(value: i32, x: i32, y: i32, size: i32, color: Color) -> () {
+  let text = digitsOf(value)
+  unsafe DrawText(Pointer.fromSlice(&text), x, y, size, color)
+}
+
+fn centred(text: &[u8], y: i32, size: i32, color: Color) -> () {
+  let width = unsafe MeasureText(Pointer.fromSlice(text), size)
+  unsafe DrawText(Pointer.fromSlice(text), (W - width) / 2, y, size, color)
+}
+
+fn draw(game: &Game) -> () {
+  let t = f64.toF32(unsafe GetTime())
+  unsafe ClearBackground(rgba(12, 14, 28, 255))
+  let mut i: usize = 0
+  while i < SKY {
+    let twinkle = 0.5 + 0.5 * f32.sin(t * 2.0 + game.sx[i])
+    unsafe DrawCircleV(v2(game.sx[i], game.sy[i]), game.sz[i] * 0.6, unsafe Fade(rgba(200, 210, 255, 255), 0.3 + 0.5 * twinkle))
+    i = i + 1
+  }
+  unsafe DrawRectangle(0, 424, W, 26, rgba(28, 30, 54, 255))
+
+  i = 0
+  while i < OBJECTS {
+    if game.live[i] {
+      let at = v2(game.ox[i], game.oy[i])
+      if game.kind[i] == STAR {
+        unsafe DrawCircleV(at, 16.0, rgba(255, 220, 90, 40))
+        unsafe DrawPoly(at, 5, 11.0, game.spin[i], rgba(255, 214, 64, 255))
+        unsafe DrawPoly(at, 5, 11.0, game.spin[i] + 36.0, rgba(255, 236, 140, 255))
+      } else {
+        unsafe DrawPoly(at, 6, 15.0, game.spin[i] * 0.5, rgba(150, 40, 48, 255))
+        unsafe DrawPoly(at, 6, 11.0, game.spin[i] * 0.5 + 30.0, rgba(220, 70, 70, 255))
+      }
+    }
+    i = i + 1
+  }
+
+  i = 0
+  while i < PARTICLES {
+    if game.pLife[i] > 0.0 {
+      unsafe DrawCircleV(v2(game.px[i], game.py[i]), 2.5, unsafe Fade(rgba(255, 230, 120, 255), game.pLife[i] / 0.6))
+    }
+    i = i + 1
+  }
+
+  let body = paddle(game)
+  unsafe DrawRectangleRounded(Rectangle { x: body.x - 4.0, y: body.y - 4.0, width: body.width + 8.0, height: body.height + 8.0 }, 0.8, 8, rgba(80, 200, 255, 50))
+  unsafe DrawRectangleRounded(body, 0.8, 8, if game.hurt > 0.0 { rgba(255, 90, 90, 255) } else { rgba(90, 210, 255, 255) })
+  if game.hurt > 0.0 { unsafe DrawRectangle(0, 0, W, H, unsafe Fade(rgba(255, 0, 0, 255), game.hurt * 0.5)) }
+
+  // HUD
+  unsafe DrawText(Pointer.fromSlice(b"SCORE\x00"), 16, 12, 20, rgba(160, 170, 210, 255))
+  drawNumber(game.score, 90, 12, 20, rgba(255, 255, 255, 255))
+  unsafe DrawText(Pointer.fromSlice(b"BEST\x00"), 16, 36, 16, rgba(120, 130, 170, 255))
+  drawNumber(game.best, 64, 36, 16, rgba(200, 200, 220, 255))
+  if game.combo > 1 {
+    unsafe DrawText(Pointer.fromSlice(b"x\x00"), 16, 56, 20, rgba(255, 214, 64, 255))
+    drawNumber(smaller(game.combo, 5), 30, 56, 20, rgba(255, 214, 64, 255))
+  }
+  let mut life: i32 = 0
+  while life < game.lives {
+    unsafe DrawPoly(v2(i32.toF32(W - 24 - life * 26), 22.0), 3, 9.0, -90.0, rgba(90, 210, 255, 255))
+    life = life + 1
+  }
+
+  if game.mode == ATTRACT {
+    centred(b"STARFALL\x00", 140, 56, rgba(255, 214, 64, 255))
+    centred(b"catch stars, dodge rocks\x00", 206, 20, rgba(200, 210, 255, 255))
+    if f32.sin(t * 4.0) > 0.0 { centred(b"press SPACE to play\x00", 250, 20, rgba(255, 255, 255, 255)) }
+    centred(b"LEFT/RIGHT or A/D to move, P to pause\x00", 432, 10, rgba(140, 150, 190, 255))
+  } else if game.mode == PAUSED {
+    centred(b"PAUSED\x00", 180, 40, rgba(255, 255, 255, 255))
+  } else if game.mode == OVER {
+    unsafe DrawRectangle(0, 0, W, H, rgba(0, 0, 0, 140))
+    centred(b"GAME OVER\x00", 150, 48, rgba(255, 90, 90, 255))
+    centred(b"score\x00", 214, 20, rgba(200, 210, 255, 255))
+    let score = digitsOf(game.score)
+    centred(&score, 240, 30, rgba(255, 255, 255, 255))
+    centred(b"press SPACE to play again\x00", 290, 20, rgba(255, 255, 255, 255))
+  }
+}
+
+pub fn main() -> i32 {
+  unsafe SetTraceLogLevel(5)
+  unsafe InitWindow(W, H, Pointer.fromSlice(b"Starfall (Silk + raylib)\x00"))
+  unsafe SetTargetFPS(60)
+  let mut game = newGame()
+  while unsafe WindowShouldClose() == 0 {
+    update(&mut game, f32.min(unsafe GetFrameTime(), 0.05))
+    unsafe BeginDrawing()
+    draw(&game)
+    unsafe EndDrawing()
+  }
+  unsafe CloseWindow()
+  StderrWriter.print("best score {}\n", &.(game.best))
+  return 0
+}

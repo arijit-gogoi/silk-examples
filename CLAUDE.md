@@ -54,6 +54,7 @@ nu build.nu --list              # examples and their profile settings
 | simdbench | scalar vs SIMD kernels, timed, `silk.bench.statistics`; `simdbench-avx2` is the AVX2 build |
 | clock | time zones, DST gaps, dates, durations, periods, monotonic clock |
 | raylib | C structs by value through raylib (scoop `raylib-mingw`): checks results, draws 90 frames, saves `build/raylib.png` |
+| starfall | raylib game: catch stars, dodge rocks; arrows or A/D, P pause, SPACE start; plays itself until SPACE |
 
 `httpd` and `wsecho` wait for a fixed number of clients, so `--run` blocks until they connect.
 `httpget` expects `httpd` on port 8080 for its first two requests.
@@ -73,6 +74,8 @@ nu build.nu --list              # examples and their profile settings
 - C structs: `extern "C" struct` plus `impl Copy` (import `silk.core.ownership { Copy }`). They pass and return by value with the correct Win64 ABI (4, 8, 12, 16 and 48 bytes tested).
 - `bool` is not allowed in a C signature (SEM0187); declare C `bool` as `u8`.
 - C strings: `Pointer.fromSlice(b"text\x00")`. Silk uses `&&`, not `and`.
+- No implicit `&mut T` to `&T`: pass `&game.*`. Pass a `&mut` parameter on with `&mut game` (reborrow).
+- One statement per line: `;` is a syntax error. `i32` has no `min`.
 
 ## Windows limitations
 

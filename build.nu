@@ -32,6 +32,7 @@ const EXAMPLES = {
   services: {}
   simdbench: {optimization: speed, debug: false}
   simdbench-avx2: {dir: simdbench, cpu: x86-64-v3, features: [sse2 avx avx2 fma], optimization: speed, debug: false}
+  starfall: {link: ["starfall/lib/raylib.lib"], dlls: ["~/scoop/apps/raylib-mingw/current/lib/raylib.dll"]}
   stealing: {}
   threads: {}
   traits: {}

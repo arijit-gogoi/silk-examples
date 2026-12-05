@@ -1,0 +1,24 @@
+LIBRARY raylib.dll
+EXPORTS
+  InitWindow
+  CloseWindow
+  WindowShouldClose
+  SetTargetFPS
+  SetTraceLogLevel
+  GetFrameTime
+  GetTime
+  GetRandomValue
+  IsKeyDown
+  IsKeyPressed
+  BeginDrawing
+  EndDrawing
+  ClearBackground
+  DrawText
+  MeasureText
+  DrawCircleV
+  DrawPoly
+  DrawRectangleRounded
+  DrawRectangle
+  CheckCollisionCircleRec
+  Fade
+
