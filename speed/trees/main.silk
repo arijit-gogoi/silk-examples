@@ -1,0 +1,61 @@
+// Binary trees (the Benchmarks Game algorithm): millions of small heap allocations and frees.
+// Each node owns its children through Box, and dropping a tree frees every node. Prints the sum
+// of the node counts of every tree built.
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.mem.box { Box }
+import silk.io.writer_native { StderrWriter }
+
+const MIN_DEPTH: u32 = 4
+const MAX_DEPTH: u32 = 15
+
+struct Node { left: Option<Box<Node>>, right: Option<Box<Node>> }
+
+effect fn build(depth: u32) -> Node ! OutOfMemoryError ? &mut Allocator {
+  if depth == 0 {
+    return Node { left: Option<Box<Node>>.none(), right: Option<Box<Node>>.none() }
+  }
+  let left = run Box<Node>.make(run build(depth - 1))
+  let right = run Box<Node>.make(run build(depth - 1))
+  return Node { left: Option<Box<Node>>.some(move left), right: Option<Box<Node>>.some(move right) }
+}
+
+fn count(node: &Node) -> u64 {
+  return 1 + countChild(&node.left) + countChild(&node.right)
+}
+
+fn countChild(child: &Option<Box<Node>>) -> u64 {
+  return match &child.* {
+    Option.Some {value} => count(&Box<Node>.get(&value)[0])
+    Option.None => 0
+  }
+}
+
+effect fn work() -> u64 ! OutOfMemoryError ? &mut Allocator {
+  let mut total = count(&run build(MAX_DEPTH + 1))
+  let longLived = run build(MAX_DEPTH)
+  let mut depth = MIN_DEPTH
+  while depth <= MAX_DEPTH {
+    let mut iterations: u32 = 1
+    let mut k: u32 = 0
+    while k < MAX_DEPTH - depth + MIN_DEPTH {
+      iterations = iterations * 2
+      k = k + 1
+    }
+    let mut i: u32 = 0
+    while i < iterations {
+      total = total + count(&run build(depth))
+      i = i + 1
+    }
+    depth = depth + 2
+  }
+  return total + count(&longLived)
+}
+
+pub effect fn main() -> i32 ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let total = run work() |> Effect.provideMut<Allocator>(&mut allocator)
+  StderrWriter.print("{}\n", &.(total))
+  return 0
+}

@@ -1,0 +1,75 @@
+// The binary trees benchmark again, but every tree is built in one reused Arena: Box allocations
+// bump a pointer, and after each tree the arena is reset and keeps its chunk for the next one.
+// One 16 MiB chunk holds the largest tree. Only the allocator provider changes; build and count
+// are the same code as trees/. Dropping a tree still visits every node (Box has a Drop), but
+// each drop is one counter decrement instead of a free.
+import silk.core.effect { Effect }
+import silk.core.option { Option }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.mem.arena { Arena, ArenaOptions, ArenaReset }
+import silk.mem.box { Box }
+import silk.io.writer_native { StderrWriter }
+
+const MIN_DEPTH: u32 = 4
+const MAX_DEPTH: u32 = 15
+
+struct Node { left: Option<Box<Node>>, right: Option<Box<Node>> }
+
+effect fn build(depth: u32) -> Node ! OutOfMemoryError ? &mut Allocator {
+  if depth == 0 {
+    return Node { left: Option<Box<Node>>.none(), right: Option<Box<Node>>.none() }
+  }
+  let left = run Box<Node>.make(run build(depth - 1))
+  let right = run Box<Node>.make(run build(depth - 1))
+  return Node { left: Option<Box<Node>>.some(move left), right: Option<Box<Node>>.some(move right) }
+}
+
+fn count(node: &Node) -> u64 {
+  return 1 + countChild(&node.left) + countChild(&node.right)
+}
+
+fn countChild(child: &Option<Box<Node>>) -> u64 {
+  return match &child.* {
+    Option.Some {value} => count(&Box<Node>.get(&value)[0])
+    Option.None => 0
+  }
+}
+
+const CHUNK: usize = 16777216
+
+fn chunks() -> ArenaOptions { return ArenaOptions { firstChunkBytes: CHUNK, maximumChunkBytes: CHUNK } }
+
+effect fn work() -> u64 ! OutOfMemoryError {
+  let mut arena = Arena.withOptions(Allocator.systemAllocatorProvider(), chunks())
+  let stretch = run build(MAX_DEPTH + 1) |> Effect.provideMut<Allocator>(&mut arena)
+  let mut total = count(&stretch)
+  drop stretch
+  arena.reset(ArenaReset.RetainCapacity)
+  let mut longArena = Arena.withOptions(Allocator.systemAllocatorProvider(), chunks())
+  let longLived = run build(MAX_DEPTH) |> Effect.provideMut<Allocator>(&mut longArena)
+  let mut depth = MIN_DEPTH
+  while depth <= MAX_DEPTH {
+    let mut iterations: u32 = 1
+    let mut k: u32 = 0
+    while k < MAX_DEPTH - depth + MIN_DEPTH {
+      iterations = iterations * 2
+      k = k + 1
+    }
+    let mut i: u32 = 0
+    while i < iterations {
+      let root = run build(depth) |> Effect.provideMut<Allocator>(&mut arena)
+      total = total + count(&root)
+      drop root
+      arena.reset(ArenaReset.RetainCapacity)
+      i = i + 1
+    }
+    depth = depth + 2
+  }
+  return total + count(&longLived)
+}
+
+pub effect fn main() -> i32 ! OutOfMemoryError {
+  let total = run work()
+  StderrWriter.print("{}\n", &.(total))
+  return 0
+}

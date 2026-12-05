@@ -1,4 +1,4 @@
-# How fast is Silk? Builds each benchmark in speed/<name>/ as Silk, C (clang and gcc) and Rust,
+# How fast is Silk? Builds each benchmark in speed/<name>/ as Silk, C (clang and gcc), Zig and Rust,
 # checks that every build prints the same output, then times them with hyperfine.
 #
 #   nu speed/bench.nu                     every benchmark
@@ -53,6 +53,7 @@ def compilers []: nothing -> list<record> {
     {lang: silk, file: main.silk, build: {|src, exe| silk-build $src $exe }}
     {lang: clang, file: main.c, build: {|src, exe| ^($winlibs | path join clang.exe) -O2 -march=x86-64 -o $exe $src }}
     {lang: gcc, file: main.c, build: {|src, exe| ^($winlibs | path join gcc.exe) -O2 -march=x86-64 -o $exe $src }}
+    {lang: zig, file: main.zig, build: {|src, exe| ^zig build-exe -O ReleaseFast -fstrip -mcpu x86_64 $src $'-femit-bin=($exe)' }}
     {lang: rust, file: main.rs, build: {|src, exe| ^rustc -C opt-level=3 -C target-cpu=x86-64 -C codegen-units=1 -o $exe $src }}
   ]
 }
@@ -68,7 +69,10 @@ def silk-build [src: string, exe: string]: nothing -> nothing {
   let file = out-dir | path join $"($name)-silk.toml"
   $request | save --force $file
   let result = do { ^silk compile --request $file } | complete
-  if $result.exit_code != 0 { error make {msg: $"silk build of ($name) failed:\n($result.stdout)($result.stderr)"} }
+  if $result.exit_code != 0 {
+    print -e $result.stdout $result.stderr
+    error make --unspanned {msg: $"silk build of ($name) failed"}
+  }
 }
 
 # Builds one benchmark in every language. Returns one row per build with compile time and size.
@@ -77,7 +81,7 @@ def build [name: string]: nothing -> list<record> {
     let src = $ROOT | path join $name $c.file
     let exe = out-dir | path join $"($name)-($c.lang).exe"
     let took = timeit { do $c.build $src $exe }
-    {name: $name, lang: $c.lang, exe: $exe, compile: $took, size: (ls $exe | get 0.size)}
+    {name: $name, lang: $c.lang, exe: $exe, compile: ($took / 1ms | math round | into int | $in * 1ms), size: (ls $exe | get 0.size)}
   }
 }
 
@@ -127,7 +131,10 @@ def main [
   } | flatten
   # Ratio against clang: same LLVM optimizer family, so it shows what the language costs.
   let table = $rows | each {|r|
+    # A variant such as trees-arena has no C build: compare it with its family's clang (trees).
+    let family = $r.benchmark | split row '-' | first
     let base = $rows | where benchmark == $r.benchmark and lang == clang | get -o 0.ms
+      | default ($rows | where benchmark == $family and lang == clang | get -o 0.ms)
     $r | insert "vs clang" (if $base == null or $base == 0 { null } else { $r.ms / $base | math round --precision 2 })
   } | move "vs clang" --after "±ms"
   if $save {

@@ -1,0 +1,39 @@
+// Sorts COUNT pseudo-random u32 values with each language's standard stable sort: Silk
+// List.sort, C qsort (not stable; the only sort in the C library) and Rust slice::sort.
+// Prints a hash of the sorted values, so every language must produce the same order.
+import silk.core.effect { Effect }
+import silk.collections.list { List }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.io.writer_native { StderrWriter }
+import silk.num.u32
+import silk.num.u64
+
+const COUNT: usize = 3000000
+
+effect fn work() -> u64 ! OutOfMemoryError ? &mut Allocator {
+  let mut values = List<u32>.make()
+  run values.reserve(COUNT)
+  let mut x: u32 = 1
+  let mut i: usize = 0
+  while i < COUNT {
+    x = u32.wrappingAdd(u32.wrappingMultiply(x, 1664525), 1013904223)
+    run values.append(x)
+    i = i + 1
+  }
+  run values.sort()
+  let sorted = values.asSlice()
+  let mut hash: u64 = 0
+  i = 0
+  while i < sorted.length {
+    hash = u64.wrappingAdd(u64.wrappingMultiply(hash, 31), u32.toU64(sorted[i]))
+    i = i + 1
+  }
+  return hash
+}
+
+pub effect fn main() -> i32 ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let hash = run work() |> Effect.provideMut<Allocator>(&mut allocator)
+  StderrWriter.print("{}\n", &.(hash))
+  return 0
+}
