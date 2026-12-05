@@ -56,6 +56,26 @@ nu build.nu --list              # examples and their profile settings
 | raylib | C structs by value through raylib (scoop `raylib-mingw`): checks results, draws 90 frames, saves `build/raylib.png` |
 | starfall | raylib game: catch stars, dodge rocks; arrows or A/D, P pause, SPACE start; plays itself until SPACE |
 
+## Speed benchmarks
+
+`speed/` compares Silk with C, Zig and Rust. Each `speed/<name>/` holds the same algorithm as
+`main.silk`, `main.c`, `main.zig` and/or `main.rs`. A Silk-only variant `<name>-<variant>/` is
+compared with the clang build of `<name>/`.
+
+```nu
+nu speed/bench.nu                 # build all, check outputs match, time with hyperfine
+nu speed/bench.nu fib trees       # some of them
+nu speed/bench.nu --runs 10 --save   # more runs, write speed/RESULTS.md
+```
+
+- Every program prints a checksum, and `bench.nu` fails if the languages disagree. Silk prints
+  to stderr (the stdlib has no stdout `print`), so both streams are compared, without `\r`.
+- Builds: Silk `optimization = "speed"`, `safety = "checked"`. C uses WinLibs clang/gcc
+  `-O2 -march=x86-64`. Zig uses `ReleaseFast -mcpu x86_64`. Rust uses `opt-level=3`. Scoop's
+  LLVM clang cannot link C (no MSVC libs), so C uses `mingw-winlibs-llvm-ucrt`.
+- `safety = "unchecked"` fails with `UnsupportedCombination: safety` on Windows.
+- Needs `hyperfine` (scoop). Results and analysis are in `speed/RESULTS.md`.
+
 `httpd` and `wsecho` wait for a fixed number of clients, so `--run` blocks until they connect.
 `httpget` expects `httpd` on port 8080 for its first two requests.
 

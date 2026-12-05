@@ -1,0 +1,14 @@
+// fib/ with u64.wrappingAdd and wrappingSubtract instead of + and -: the same calls without the
+// overflow check on each add. Silk only; the gap to fib/ is the cost of checked arithmetic here.
+import silk.io.writer_native { StderrWriter }
+import silk.num.u64
+
+fn fib(n: u64) -> u64 {
+  if n < 2 { return n }
+  return u64.wrappingAdd(fib(u64.wrappingSubtract(n, 1)), fib(u64.wrappingSubtract(n, 2)))
+}
+
+pub fn main() -> i32 {
+  StderrWriter.print("{}\n", &.(fib(38)))
+  return 0
+}

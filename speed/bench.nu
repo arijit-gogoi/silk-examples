@@ -108,6 +108,25 @@ def time-all [builds: list<record>, runs: int]: nothing -> list<record> {
   }
 }
 
+# Writes the table into speed/RESULTS.md between the `<!-- table -->` and `<!-- /table -->`
+# lines, so the hand-written analysis around it stays. A file without the markers is replaced.
+def save-table [table: list<record>, runs: int]: nothing -> nothing {
+  let file = $ROOT | path join RESULTS.md
+  let md = $table
+    | update ms {|r| $r.ms | math round | into int }
+    | update "±ms" {|r| $r."±ms" | math round | into int }
+    | update compile {|r| $r.compile | format duration sec | str replace ' sec' ' s' }
+    | update size {|r| $r.size | format filesize KiB | str replace '.0 ' ' ' }
+  let block = $"<!-- table -->\nMedian of ($runs) runs with hyperfine after one warm-up run, (date now | format date '%Y-%m-%d').\n\n($md | to md --pretty)\n<!-- /table -->"
+  let old = if ($file | path exists) { open --raw $file } else { "" }
+  let text = if ($old | str contains '<!-- table -->') {
+    $old | str replace --regex '(?s)<!-- table -->.*<!-- /table -->' $block
+  } else {
+    $"# Results\n\n($block)\n"
+  }
+  $text | save --force $file
+}
+
 def main [
   ...names: string   # benchmarks to run; all of them when empty
   --runs: int = 5    # hyperfine runs per program
@@ -137,10 +156,6 @@ def main [
       | default ($rows | where benchmark == $family and lang == clang | get -o 0.ms)
     $r | insert "vs clang" (if $base == null or $base == 0 { null } else { $r.ms / $base | math round --precision 2 })
   } | move "vs clang" --after "±ms"
-  if $save {
-    let md = $table | update compile {|r| $r.compile | format duration ms } | update size {|r| $r.size | format filesize KiB }
-    let text = $"# Results\n\nMedian of ($runs) runs with hyperfine, after one warm-up run.\n\n($md | to md)\n"
-    $text | save --force ($ROOT | path join RESULTS.md)
-  }
+  if $save { save-table $table $runs }
   $table
 }
