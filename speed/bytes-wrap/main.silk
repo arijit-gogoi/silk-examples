@@ -1,0 +1,53 @@
+// bytes/ with the count and index advanced by u64.wrappingAdd / usize.wrappingAdd instead of +:
+// the same scalar loop without overflow checks. Silk only; it shows whether the checks are what
+// keep LLVM from vectorizing the loop in bytes/.
+import silk.core.effect { Effect }
+import silk.collections.list { List }
+import silk.mem.allocator { Allocator, OutOfMemoryError }
+import silk.io.writer_native { StderrWriter }
+import silk.num.u32
+import silk.num.u64
+import silk.num.usize
+
+const SIZE: usize = 16777216
+const PASSES: u32 = 20
+
+fn fill(text: &mut [u8]) -> () {
+  let mut x: u32 = 7
+  let mut i: usize = 0
+  while i < text.length {
+    x = u32.wrappingAdd(u32.wrappingMultiply(x, 1664525), 1013904223)
+    text[i] = 97 + u32.wrappingToU8(u32.shiftRight(x, 24) % 26)
+    i = i + 1
+  }
+}
+
+fn countByte(text: &[u8], needle: u8) -> u64 {
+  let mut count: u64 = 0
+  let mut i: usize = 0
+  while i < text.length {
+    if text[i] == needle { count = u64.wrappingAdd(count, 1) }
+    i = usize.wrappingAdd(i, 1)
+  }
+  return count
+}
+
+effect fn work() -> u64 ! OutOfMemoryError ? &mut Allocator {
+  let mut text = List<u8>.make()
+  run text.appendRepeated(0, SIZE)
+  fill(text.asMutSlice())
+  let mut total: u64 = 0
+  let mut pass: u32 = 0
+  while pass < PASSES {
+    total = total + countByte(text.asSlice(), 97 + u32.wrappingToU8(pass % 26))
+    pass = pass + 1
+  }
+  return total
+}
+
+pub effect fn main() -> i32 ! OutOfMemoryError {
+  let mut allocator = Allocator.systemAllocatorProvider()
+  let total = run work() |> Effect.provideMut<Allocator>(&mut allocator)
+  StderrWriter.print("{}\n", &.(total))
+  return 0
+}

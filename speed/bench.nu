@@ -51,8 +51,8 @@ def compilers []: nothing -> list<record> {
   let winlibs = scoop-app $WINLIBS | path join bin
   [
     {lang: silk, file: main.silk, build: {|src, exe| silk-build $src $exe }}
-    {lang: clang, file: main.c, build: {|src, exe| ^($winlibs | path join clang.exe) -O2 -march=x86-64 -o $exe $src }}
-    {lang: gcc, file: main.c, build: {|src, exe| ^($winlibs | path join gcc.exe) -O2 -march=x86-64 -o $exe $src }}
+    {lang: clang, file: main.c, build: {|src, exe| ^($winlibs | path join clang.exe) -O3 -march=x86-64 -o $exe $src }}
+    {lang: gcc, file: main.c, build: {|src, exe| ^($winlibs | path join gcc.exe) -O3 -march=x86-64 -o $exe $src }}
     {lang: zig, file: main.zig, build: {|src, exe| ^zig build-exe -O ReleaseFast -fstrip -mcpu x86_64 $src $'-femit-bin=($exe)' }}
     {lang: rust, file: main.rs, build: {|src, exe| ^rustc -C opt-level=3 -C target-cpu=x86-64 -C codegen-units=1 -o $exe $src }}
   ]

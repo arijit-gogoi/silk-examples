@@ -71,9 +71,10 @@ nu speed/bench.nu --runs 10 --save   # more runs, write speed/RESULTS.md
 - Every program prints a checksum, and `bench.nu` fails if the languages disagree. Silk prints
   to stderr (the stdlib has no stdout `print`), so both streams are compared, without `\r`.
 - Builds: Silk `optimization = "speed"`, `safety = "checked"`. C uses WinLibs clang/gcc
-  `-O2 -march=x86-64`. Zig uses `ReleaseFast -mcpu x86_64`. Rust uses `opt-level=3`. Scoop's
+  `-O3 -march=x86-64`. Zig uses `ReleaseFast -mcpu x86_64`. Rust uses `opt-level=3`. Scoop's
   LLVM clang cannot link C (no MSVC libs), so C uses `mingw-winlibs-llvm-ucrt`.
 - `safety = "unchecked"` fails with `UnsupportedCombination: safety` on Windows.
+- `-O3`, not `-O2`: clang -O2 runs `nbody` 2x slower (no full unroll of the pair loop).
 - Needs `hyperfine` (scoop). Results and analysis are in `speed/RESULTS.md`.
 
 `httpd` and `wsecho` wait for a fixed number of clients, so `--run` blocks until they connect.
