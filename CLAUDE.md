@@ -21,7 +21,7 @@ nu build.nu --list              # examples and their profile settings
   `debug`, `link` (import libraries, made from a sibling `.def`), `dlls` (copied into `build/`).
 - Request paths must use the form `/C:/a/b`; any other form fails with "invalid path".
 - Optimized builds need `SILK_CLANG` set to Scoop's LLVM clang, otherwise clang fails with
-  `unknown argument: '-cc1'`. `build.nu` sets it.
+  `unknown argument: '-cc1'` (silk-lang/silk#3444). `build.nu` sets it.
 - Keep `threading = "single"`. `multi` fails with `UnsupportedCombination: threading` on
   Windows, and native threads work without it.
 - Compiler warnings fail the build (unused imports and variables included).
@@ -100,9 +100,10 @@ nu speed/bench.nu --runs 10 --save   # more runs, write speed/RESULTS.md
 
 ## Windows limitations
 
-- `silk.http.serve` and `silk.net.tcp_server` are Linux-only. `httpd` uses raw sockets instead.
+- `silk.http.serve` and `silk.net.tcp_server` are Linux-only (documented). `httpd` uses raw sockets.
+  `silk.http.server_native` (`serveNext` on a `silk.net.socket_native` listener) does support Windows.
 - The `Benchmarks.main()` harness exits with "this system has no stream transport yet", and
   `silk task bench` is Linux/macOS only. `simdbench` times with `MonotonicClock`.
-- `f32x8.mulAdd` fails to link on SSE2 builds (`undefined symbol: fmaf`).
+- `f32x8.mulAdd` fails to link in SSE2 debug builds (`undefined symbol: fmaf`, silk-lang/silk#3445).
 - `gpu/lib/OpenCL.lib` is an import library for `C:\Windows\System32\OpenCL.dll`. `build.nu`
   makes it from `OpenCL.def` with `llvm-dlltool`.
